@@ -13,7 +13,7 @@ use url::Url;
 
 use crate::error::Result;
 use crate::source::FromScratch;
-use crate::util::{convert_relative_url, html_body};
+use crate::util::{convert_relative_url, html_body, html_title};
 
 use extension::ExtensionExt;
 
@@ -735,13 +735,10 @@ impl Post {
     // convert any relative urls to absolute urls
     let mut html = scraper::Html::parse_document(content);
     convert_relative_url(&mut html, url.as_str());
-    let content = html.html();
-    let mut reader = std::io::Cursor::new(&content);
-    let product = readability::extractor::extract(&mut reader, url)?;
-
-    let content_body = html_body(&content);
+    let title = html_title(&html);
+    let content_body = html_body(&html.html());
     let mut item = rss::Item::default();
-    item.title = Some(product.title);
+    item.title = Some(title);
     item.description = Some(content_body);
     item.link = Some(url.to_string());
     item.guid = Some(rss::Guid {

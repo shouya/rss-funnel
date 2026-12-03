@@ -60,6 +60,14 @@ pub fn html_body(html: &str) -> String {
     )
 }
 
+pub fn html_title(html: &Html) -> String {
+  let selector = Selector::parse("title").unwrap();
+  let Some(title) = html.select(&selector).next() else {
+    return String::new();
+  };
+  title.text().collect::<String>().trim().to_string()
+}
+
 /// Get the root node ID of a fragment.
 pub fn fragment_root_node_id(mut node: NodeRef<'_, scraper::Node>) -> NodeId {
   let val = node.value();

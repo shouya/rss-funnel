@@ -1,4 +1,4 @@
-use readability::extractor::extract;
+use dom_smoothie::Readability;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -54,8 +54,9 @@ impl FeedFilter for SimplifyHtmlFilter {
 }
 
 pub(super) fn simplify(text: &str, url: &str) -> Option<String> {
-  let url = Url::parse(url).ok()?;
-  let mut text = std::io::Cursor::new(text);
-  let product = extract(&mut text, &url).ok()?;
-  Some(product.content)
+  let document_url = Url::parse(url).ok();
+  let document_url = document_url.as_ref().map(Url::as_str);
+  let mut readability = Readability::new(text, document_url, None).ok()?;
+  let article = readability.parse().ok()?;
+  Some(article.content.to_string())
 }

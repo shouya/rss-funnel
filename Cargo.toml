@@ -64,7 +64,7 @@ rand = "0.10.4" # for generating session_id
 scraper = "0.29.0"
 ego-tree = "0.11.1"
 # for extracting article content from HTML, used in simplify_html filter
-readability = { version = "0.3.0", default-features = false }
+dom_smoothie = "0.20.0"
 html5ever = "0.40.1"
 htmlescape = "0.3.1"
 lol_html = "3.0.3"
