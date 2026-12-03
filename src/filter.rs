@@ -26,7 +26,7 @@ use crate::{
   error::{BaseUrlNotInferred, Result},
   feed::Feed,
   filter_cache::CacheGranularity,
-  server::{EndpointEnv, EndpointParam, EndpointPrefix},
+  server::{EndpointEnv, EndpointParam},
 };
 
 #[serde_as]
@@ -54,9 +54,6 @@ pub struct FilterContext {
   /// from a relative path.
   base: Option<Url>,
 
-  /// The endpoint prefix for resolving relative endpoint URLs
-  endpoint_prefix: EndpointPrefix,
-
   /// User supplied source (`?source=` query parameter)
   source: Option<Url>,
 
@@ -71,6 +68,7 @@ pub struct FilterContext {
   logs: Option<Vec<String>>,
 
   env: EndpointEnv,
+  call_stack: Vec<Arc<str>>,
 }
 
 pub struct SubContext<'a> {
@@ -91,29 +89,29 @@ impl Drop for SubContext<'_> {
 }
 
 impl FilterContext {
-  pub fn new(env: EndpointEnv, param: &EndpointParam) -> Self {
+  pub fn new(
+    env: EndpointEnv,
+    param: &EndpointParam,
+    call_stack: Vec<Arc<str>>,
+  ) -> Self {
     Self {
       base: param.base().cloned(),
-      endpoint_prefix: param.endpoint_prefix().clone(),
       source: param.source().cloned(),
       filter_skip: param.filter_skip().cloned(),
       extra_queries: param.extra_queries().clone(),
       logs: None,
       env,
+      call_stack,
     }
   }
 
   #[cfg(test)]
   pub fn for_test() -> Self {
-    Self::new(EndpointEnv::for_test(), &EndpointParam::default())
+    Self::new(EndpointEnv::for_test(), &EndpointParam::default(), Vec::new())
   }
 
   pub fn base(&self) -> Option<&Url> {
     self.base.as_ref()
-  }
-
-  pub fn endpoint_prefix(&self) -> &EndpointPrefix {
-    &self.endpoint_prefix
   }
 
   pub fn base_expected(&self) -> Result<&Url> {
@@ -138,6 +136,10 @@ impl FilterContext {
 
   pub fn custom_client(&self, config: &ClientConfig) -> Result<Client> {
     self.env.custom_client(config)
+  }
+
+  pub async fn fetch_relative(&self, raw_path: &str) -> Result<Feed> {
+    self.env.fetch_relative(raw_path, &self.call_stack).await
   }
 
   #[cfg(test)]

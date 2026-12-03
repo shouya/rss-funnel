@@ -26,8 +26,9 @@ use crate::{
 };
 
 pub use endpoint::{EndpointConfig, EndpointEnv, EndpointParam};
+pub use feed_service::FeedService;
 
-use self::{feed_service::FeedService, watcher::Watcher};
+use self::watcher::Watcher;
 
 const DEFAULT_ENDPOINT_PREFIX: &str = "/feeds";
 const RESERVED_TOP_LEVEL_SEGMENTS: &[&str] = &[
@@ -304,6 +305,19 @@ mod tests {
     router.call(req).await.unwrap().status()
   }
 
+  async fn get_response(
+    router: &mut Router,
+    req: Request<Body>,
+  ) -> (StatusCode, Vec<u8>) {
+    let resp = router.call(req).await.unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+      .await
+      .unwrap()
+      .to_vec();
+    (status, body)
+  }
+
   #[test]
   fn endpoint_prefix_parse_and_validation() {
     assert!(EndpointPrefix::parse("/").is_err());
@@ -337,5 +351,166 @@ mod tests {
       )
       .is_err()
     );
+  }
+  #[tokio::test]
+  async fn relative_source_dispatches_in_process_ignoring_forwarded_headers() {
+    let child = EndpointConfig::parse_yaml(
+      r"
+      path: /child.xml
+      source: fixture:///youtube.xml
+      ",
+    )
+    .unwrap();
+    let parent = EndpointConfig::parse_yaml(
+      r"
+      path: /parent.xml
+      source: /child.xml?limit_posts=2
+      ",
+    )
+    .unwrap();
+
+    let server = test_server();
+    let config = RootConfig {
+      endpoint_prefix: EndpointPrefix::parse("/feeds").unwrap(),
+      endpoints: vec![child, parent],
+      ..Default::default()
+    };
+    let service = FeedService::from_config(config).await.unwrap();
+    let mut router = server.router(service);
+
+    let req = Request::builder()
+      .uri("/feeds/parent.xml")
+      .header("host", "evil.example")
+      .header("x-forwarded-host", "169.254.169.254")
+      .header("x-forwarded-proto", "https")
+      .body(Body::empty())
+      .unwrap();
+    let (status, body) = get_response(&mut router, req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut feed = crate::feed::Feed::from_xml_content(&body).unwrap();
+    assert_eq!(feed.take_posts().len(), 2);
+  }
+
+  #[tokio::test]
+  async fn relative_source_diamond_merge_succeeds() {
+    let shared = EndpointConfig::parse_yaml(
+      r"
+      path: /shared.xml
+      source: fixture:///youtube.xml
+      ",
+    )
+    .unwrap();
+    let left = EndpointConfig::parse_yaml(
+      r"
+      path: /left.xml
+      source: /shared.xml?limit_posts=1
+      ",
+    )
+    .unwrap();
+    let right = EndpointConfig::parse_yaml(
+      r"
+      path: /right.xml
+      source: /shared.xml?limit_posts=1
+      ",
+    )
+    .unwrap();
+    let top = EndpointConfig::parse_yaml(
+      r"
+      path: /top.xml
+      source:
+        format: atom
+        title: Top
+      filters:
+        - merge:
+            - /left.xml
+            - /right.xml
+      ",
+    )
+    .unwrap();
+
+    let server = test_server();
+    let config = RootConfig {
+      endpoint_prefix: EndpointPrefix::parse("/feeds").unwrap(),
+      endpoints: vec![shared, left, right, top],
+      ..Default::default()
+    };
+    let service = FeedService::from_config(config).await.unwrap();
+    let mut router = server.router(service);
+
+    let req = Request::builder()
+      .uri("/feeds/top.xml")
+      .body(Body::empty())
+      .unwrap();
+    let (status, body) = get_response(&mut router, req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut feed = crate::feed::Feed::from_xml_content(&body).unwrap();
+    assert_eq!(feed.take_posts().len(), 2);
+  }
+
+  #[tokio::test]
+  async fn relative_source_cycle_fails() {
+    let a = EndpointConfig::parse_yaml(
+      r"
+      path: /a.xml
+      source: /b.xml
+      ",
+    )
+    .unwrap();
+    let b = EndpointConfig::parse_yaml(
+      r"
+      path: /b.xml
+      source: /a.xml
+      ",
+    )
+    .unwrap();
+
+    let server = test_server();
+    let config = RootConfig {
+      endpoint_prefix: EndpointPrefix::parse("/feeds").unwrap(),
+      endpoints: vec![a, b],
+      ..Default::default()
+    };
+    let service = FeedService::from_config(config).await.unwrap();
+    let mut router = server.router(service);
+
+    let req = Request::builder()
+      .uri("/feeds/a.xml")
+      .body(Body::empty())
+      .unwrap();
+    let (status, body) = get_response(&mut router, req).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let body = String::from_utf8(body).unwrap();
+    assert!(body.contains("circular relative endpoint reference"));
+  }
+
+  #[tokio::test]
+  async fn relative_source_missing_endpoint_fails() {
+    let a = EndpointConfig::parse_yaml(
+      r"
+      path: /a.xml
+      source: /missing.xml
+      ",
+    )
+    .unwrap();
+
+    let server = test_server();
+    let config = RootConfig {
+      endpoint_prefix: EndpointPrefix::parse("/feeds").unwrap(),
+      endpoints: vec![a],
+      ..Default::default()
+    };
+    let service = FeedService::from_config(config).await.unwrap();
+    let mut router = server.router(service);
+
+    let req = Request::builder()
+      .uri("/feeds/a.xml")
+      .body(Body::empty())
+      .unwrap();
+    let (status, body) = get_response(&mut router, req).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let body = String::from_utf8(body).unwrap();
+    assert!(body.contains("endpoint not defined"));
   }
 }

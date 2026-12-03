@@ -1,4 +1,9 @@
-use std::{collections::HashMap, ops::DerefMut, path::PathBuf, sync::Arc};
+use std::{
+  collections::HashMap,
+  ops::DerefMut,
+  path::PathBuf,
+  sync::{Arc, Weak},
+};
 
 use axum::{
   Extension,
@@ -8,19 +13,37 @@ use axum::{
 use http::StatusCode;
 use rand::{TryRng as _, rngs::SysRng};
 use tokio::sync::RwLock;
-use tower::Service;
 use tracing::{info, warn};
 
 use crate::cli::RootConfig;
 use crate::error::{ConfigError, Result};
 
-use super::{EndpointConfig, EndpointPrefix, endpoint::EndpointService};
+use super::{
+  EndpointConfig, EndpointPrefix,
+  endpoint::{EndpointService, LocalDispatcher},
+};
 
 // can be cheaply cloned.
 #[derive(Clone)]
 pub struct FeedService {
   endpoint_prefix: EndpointPrefix,
   inner: Arc<RwLock<Inner>>,
+}
+
+#[derive(Clone)]
+pub(super) struct WeakFeedService(Weak<RwLock<Inner>>);
+
+impl WeakFeedService {
+  pub(super) async fn get_endpoint(
+    &self,
+    path: &str,
+  ) -> Result<Option<EndpointService>> {
+    let Some(inner) = self.0.upgrade() else {
+      anyhow::bail!("local endpoint dispatcher not available");
+    };
+    let inner = inner.read().await;
+    Ok(inner.endpoints.get(path).cloned())
+  }
 }
 
 struct Inner {
@@ -47,8 +70,7 @@ impl FeedService {
     &self.endpoint_prefix
   }
 
-  #[cfg(test)]
-  pub(super) async fn from_config(root_config: RootConfig) -> Result<Self> {
+  pub async fn from_config(root_config: RootConfig) -> Result<Self> {
     Self::build(root_config, None).await
   }
 }
@@ -59,11 +81,22 @@ impl FeedService {
     config_path: Option<&std::path::Path>,
   ) -> Result<Self> {
     let endpoint_prefix = root_config.endpoint_prefix.clone();
+    let endpoint_configs = root_config.endpoints.clone();
+    let inner = Arc::new(RwLock::new(Inner {
+      config_path: config_path.map(PathBuf::from),
+      config_error: None,
+      session_id: None,
+      root_config: Arc::new(root_config),
+      endpoints: HashMap::new(),
+    }));
+    let dispatcher = LocalDispatcher::new(WeakFeedService(Arc::downgrade(&inner)));
 
     let mut endpoints = HashMap::new();
-    for endpoint_config in root_config.endpoints.clone() {
+    for endpoint_config in endpoint_configs {
       let path = endpoint_config.path_sans_slash().to_owned();
-      let endpoint_service = endpoint_config.build().await?;
+      let endpoint_service = endpoint_config
+        .build_with_dispatcher(dispatcher.clone())
+        .await?;
       info!("loaded endpoint: {}", endpoint_prefix.endpoint_path(&path));
       if endpoints.contains_key(&path) {
         anyhow::bail!("duplicate endpoint: {path}");
@@ -72,17 +105,11 @@ impl FeedService {
       endpoints.insert(path, endpoint_service);
     }
 
-    let inner = Inner {
-      config_path: config_path.map(PathBuf::from),
-      config_error: None,
-      session_id: None,
-      root_config: Arc::new(root_config),
-      endpoints,
-    };
+    inner.write().await.endpoints = endpoints;
 
     Ok(Self {
       endpoint_prefix,
-      inner: Arc::new(RwLock::new(inner)),
+      inner,
     })
   }
 
@@ -152,6 +179,8 @@ impl FeedService {
       Ok(feed_defn) => feed_defn,
     };
 
+    let dispatcher =
+      LocalDispatcher::new(WeakFeedService(Arc::downgrade(&self.inner)));
     let mut endpoints = HashMap::new();
     for endpoint_config in feed_defn.endpoints.clone() {
       let path = endpoint_config.path_sans_slash().to_owned();
@@ -162,7 +191,7 @@ impl FeedService {
       }
 
       let config = endpoint_config.clone();
-      let endpoint = load_endpoint(&mut inner, &path, config).await;
+      let endpoint = load_endpoint(&mut inner, &path, config, &dispatcher).await;
 
       match endpoint {
         Ok(endpoint) => {
@@ -199,11 +228,8 @@ impl FeedService {
   ) -> Response {
     let path = path.trim_start_matches('/');
     match service.get_endpoint(path).await {
-      Some(mut endpoint) => endpoint
-        .call(request)
-        .await
-        .expect("infallible endpoint call failed"),
-      _ => (
+      Some(endpoint) => endpoint.handle(request).await.into_response(),
+      None => (
         StatusCode::NOT_FOUND,
         format!("endpoint not defined: /{path}"),
       )
@@ -216,6 +242,7 @@ async fn load_endpoint(
   inner: &mut impl DerefMut<Target = Inner>,
   path: &str,
   config: EndpointConfig,
+  dispatcher: &LocalDispatcher,
 ) -> Result<EndpointService> {
   match inner.endpoints.remove(path) {
     Some(endpoint) => {
@@ -226,6 +253,6 @@ async fn load_endpoint(
         Ok(endpoint)
       }
     }
-    None => config.build().await,
+    None => config.build_with_dispatcher(dispatcher.clone()).await,
   }
 }

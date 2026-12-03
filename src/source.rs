@@ -276,10 +276,8 @@ impl Source {
   ) -> Result<Feed> {
     match self {
       Source::Remote(remote) => remote.fetch_feed(context, client).await,
-      Source::Relative(path) => {
-        let resolved = context.endpoint_prefix().endpoint_path(path);
-        let url = context.base_expected()?.join(&resolved)?;
-        fetch_remote_feed(client, &url, None).await
+      Source::Relative(raw_path) => {
+        Box::pin(context.fetch_relative(raw_path)).await
       }
       Source::FromScratch(config) => Ok(Feed::from(config)),
     }
@@ -292,10 +290,7 @@ impl Source {
         Location::Url(url) => Some(url.clone()),
         Location::Templated(_) => None,
       },
-      Source::Relative(path) => ctx.base_expected().ok().map(|base| {
-        let resolved = ctx.endpoint_prefix().endpoint_path(path);
-        base.join(&resolved).expect("failed to join base and path")
-      }),
+      Source::Relative(_) => None,
       Source::FromScratch(_) => None,
     }
   }

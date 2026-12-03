@@ -24,7 +24,7 @@ use crate::filter_pipeline::{FilterPipeline, FilterPipelineConfig};
 use crate::otf_filter::{OnTheFlyFilter, OnTheFlyFilterQuery};
 use crate::source::{Source, SourceConfig};
 
-use super::{EndpointPrefix, feed_service::FeedService};
+use super::feed_service::WeakFeedService;
 
 type Request = http::Request<Body>;
 type Response = http::Response<Body>;
@@ -60,10 +60,24 @@ impl EndpointConfig {
     Ok(serde_yaml::from_str(yaml)?)
   }
 
+  #[cfg_attr(not(test), allow(dead_code))]
   pub async fn build(self) -> Result<EndpointService> {
-    EndpointService::from_config(self.config, self.path.clone())
+    EndpointService::from_config(self.config, self.path.clone(), None)
       .await
       .context(InEndpoint(self.path))
+  }
+
+  pub(super) async fn build_with_dispatcher(
+    self,
+    dispatcher: LocalDispatcher,
+  ) -> Result<EndpointService> {
+    EndpointService::from_config(
+      self.config,
+      self.path.clone(),
+      Some(dispatcher),
+    )
+    .await
+    .context(InEndpoint(self.path))
   }
 
   pub(crate) fn source(&self) -> &SourceConfig {
@@ -102,6 +116,56 @@ pub struct EndpointService {
   filter_pipeline: Arc<FilterPipeline>,
 }
 
+const MAX_RELATIVE_DEPTH: usize = 16;
+
+#[derive(Clone)]
+pub(super) struct LocalDispatcher {
+  service: WeakFeedService,
+}
+
+impl LocalDispatcher {
+  pub(super) fn new(service: WeakFeedService) -> Self {
+    Self { service }
+  }
+
+  pub(super) async fn fetch(
+    &self,
+    raw_path: &str,
+    call_stack: &[Arc<str>],
+  ) -> Result<Feed> {
+    let (path, param) = parse_relative_target(raw_path)?;
+
+    if call_stack.iter().any(|p| p.as_ref() == path) {
+      anyhow::bail!("circular relative endpoint reference: /{path}");
+    }
+    if call_stack.len() >= MAX_RELATIVE_DEPTH {
+      anyhow::bail!("relative endpoint nesting limit exceeded at /{path}");
+    }
+
+    let endpoint = self
+      .service
+      .get_endpoint(path)
+      .await?
+      .ok_or_else(|| anyhow::anyhow!("endpoint not defined: /{path}"))?;
+
+    let mut next_stack = call_stack.to_vec();
+    next_stack.push(Arc::from(path));
+
+    endpoint.run_with_call_stack(param, next_stack).await
+  }
+}
+
+fn parse_relative_target(raw: &str) -> Result<(&str, EndpointParam)> {
+  let without_fragment = raw.split('#').next().unwrap_or(raw);
+  let (raw_path, query) = match without_fragment.split_once('?') {
+    Some((path, query)) => (path, Some(query)),
+    None => (without_fragment, None),
+  };
+  let path = raw_path.trim_start_matches('/');
+  let param = EndpointParam::from_query(query)?;
+  Ok((path, param))
+}
+
 #[derive(Clone)]
 pub struct EndpointEnv {
   inner: Arc<EndpointEnvInner>,
@@ -109,15 +173,21 @@ pub struct EndpointEnv {
 
 struct EndpointEnvInner {
   clients: EndpointClients,
+  dispatcher: Option<LocalDispatcher>,
 }
 
 impl EndpointEnv {
-  pub fn new(client_config: Option<&ClientConfig>) -> Result<Self> {
+  pub(super) fn new(
+    client_config: Option<&ClientConfig>,
+    dispatcher: Option<LocalDispatcher>,
+  ) -> Result<Self> {
     let feed_config = client_config.cloned().unwrap_or_default();
     let clients = EndpointClients::new(feed_config)?;
-    Ok(Self {
-      inner: Arc::new(EndpointEnvInner { clients }),
-    })
+    let inner = Arc::new(EndpointEnvInner {
+      clients,
+      dispatcher,
+    });
+    Ok(Self { inner })
   }
 
   pub fn feed_client(&self) -> Client {
@@ -132,9 +202,20 @@ impl EndpointEnv {
     self.inner.clients.custom_client(config)
   }
 
+  pub async fn fetch_relative(
+    &self,
+    raw_path: &str,
+    call_stack: &[Arc<str>],
+  ) -> Result<Feed> {
+    let Some(dispatcher) = &self.inner.dispatcher else {
+      anyhow::bail!("local endpoint dispatcher not available");
+    };
+    dispatcher.fetch(raw_path, call_stack).await
+  }
+
   #[cfg(test)]
   pub fn for_test() -> Self {
-    Self::new(None).unwrap()
+    Self::new(None, None).unwrap()
   }
 }
 
@@ -151,9 +232,6 @@ pub struct EndpointParam {
   /// The url base of the feed, used for resolving relative urls
   #[serde(skip)]
   base: Option<Url>,
-  /// The endpoint prefix for resolving relative endpoint urls
-  #[serde(skip)]
-  endpoint_prefix: EndpointPrefix,
   /// The full query string
   #[serde(skip)]
   query: Option<String>,
@@ -173,10 +251,6 @@ impl EndpointParam {
 
   pub(crate) fn base(&self) -> Option<&Url> {
     self.base.as_ref()
-  }
-
-  pub(crate) fn endpoint_prefix(&self) -> &EndpointPrefix {
-    &self.endpoint_prefix
   }
 
   pub(crate) fn filter_skip(&self) -> Option<&FilterSkip> {
@@ -202,13 +276,8 @@ where
       .await
       .unwrap_or_default();
 
-    let query = parts.uri.query().map(std::string::ToString::to_string);
-
     param.base = Self::get_base(parts);
-    if let Some(feed_service) = parts.extensions.get::<FeedService>() {
-      param.endpoint_prefix = feed_service.endpoint_prefix().clone();
-    }
-    param.query = query;
+    param.query = parts.uri.query().map(std::string::ToString::to_string);
 
     Ok(param)
   }
@@ -226,10 +295,19 @@ impl EndpointParam {
       filter_skip: filter_skip.map(FilterSkip::upto),
       limit_posts,
       base,
-      endpoint_prefix: EndpointPrefix::default(),
       query: None,
       extra_queries: HashMap::new(),
     }
+  }
+
+  pub(crate) fn from_query(query: Option<&str>) -> Result<Self> {
+    let Some(query) = query.filter(|q| !q.is_empty()) else {
+      return Ok(Self::default());
+    };
+    let uri: http::Uri = format!("/?{query}").parse()?;
+    let Query(mut param) = Query::<Self>::try_from_uri(&uri)?;
+    param.query = Some(query.to_owned());
+    Ok(param)
   }
 
   fn get_base(req: &Parts) -> Option<Url> {
@@ -299,7 +377,7 @@ impl EndpointService {
     &self.config
   }
 
-  async fn handle(self, mut req: Request) -> Result<Response, Response> {
+  pub(super) async fn handle(self, mut req: Request) -> Result<Response, Response> {
     // infallible
     let param: EndpointParam = req.extract_parts().await.unwrap();
     let path = self.path.clone();
@@ -312,12 +390,13 @@ impl EndpointService {
     Ok(resp)
   }
 
-  pub async fn from_config(
+  pub(super) async fn from_config(
     config: EndpointServiceConfig,
     path: Arc<str>,
+    dispatcher: Option<LocalDispatcher>,
   ) -> Result<Self> {
     let cloned_config = config.clone();
-    let env = EndpointEnv::new(config.client.as_ref())?;
+    let env = EndpointEnv::new(config.client.as_ref(), dispatcher)?;
     let filter_pipeline = FilterPipeline::from_config(config.filters).await?;
 
     let source = build_source(config.source, config.client.as_ref())?;
@@ -372,11 +451,22 @@ impl EndpointService {
   }
 
   pub fn filter_context(&self, param: &EndpointParam) -> FilterContext {
-    FilterContext::new(self.env.clone(), param)
+    let root = Arc::from(self.path.trim_start_matches('/'));
+    FilterContext::new(self.env.clone(), param, vec![root])
   }
 
   pub async fn run(self, param: EndpointParam) -> Result<Feed> {
     let mut context = self.filter_context(&param);
+    let feed = self.run_with_context(&mut context, param).await?;
+    Ok(feed)
+  }
+
+  pub(super) async fn run_with_call_stack(
+    self,
+    param: EndpointParam,
+    call_stack: Vec<Arc<str>>,
+  ) -> Result<Feed> {
+    let mut context = FilterContext::new(self.env.clone(), &param, call_stack);
     let feed = self.run_with_context(&mut context, param).await?;
     Ok(feed)
   }
@@ -388,7 +478,8 @@ impl EndpointService {
   pub async fn update(mut self, config: EndpointServiceConfig) -> Result<Self> {
     let cloned_config = config.clone();
     if self.config.client != config.client {
-      self.env = EndpointEnv::new(config.client.as_ref())?;
+      let dispatcher = self.env.inner.dispatcher.clone();
+      self.env = EndpointEnv::new(config.client.as_ref(), dispatcher)?;
     }
 
     let source_changed = self.config.source != config.source

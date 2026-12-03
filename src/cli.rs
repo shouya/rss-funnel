@@ -7,7 +7,7 @@ use url::Url;
 
 use crate::{
   error::Result,
-  server::{self, EndpointConfig, EndpointPrefix, ServerConfig},
+  server::{self, EndpointConfig, EndpointPrefix, FeedService, ServerConfig},
   util::relative_path,
 };
 
@@ -175,8 +175,8 @@ fn resolve_config(
 }
 
 async fn test_endpoint(feed_defn: RootConfig, test_config: &TestConfig) {
-  let Some(endpoint_conf) = feed_defn.get_endpoint(&test_config.endpoint)
-  else {
+  let target = test_config.endpoint.trim_start_matches('/');
+  if feed_defn.get_endpoint(target).is_none() {
     let endpoints: Vec<_> =
       feed_defn.endpoints().map(|e| e.path.clone()).collect();
     eprintln!(
@@ -184,11 +184,14 @@ async fn test_endpoint(feed_defn: RootConfig, test_config: &TestConfig) {
       test_config.endpoint, endpoints
     );
     return;
-  };
-  let endpoint_service = endpoint_conf
-    .build()
+  }
+  let feed_service = FeedService::from_config(feed_defn)
     .await
-    .expect("failed to build endpoint service");
+    .expect("failed to build feed service");
+  let endpoint_service = feed_service
+    .get_endpoint(target)
+    .await
+    .expect("endpoint disappeared after lookup");
   let endpoint_param = test_config.to_endpoint_param();
   let feed = endpoint_service
     .run(endpoint_param)
