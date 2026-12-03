@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, convert::Infallible};
 
 use axum::{
   Extension, Form,
@@ -44,7 +44,6 @@ pub async fn handle_login_page() -> impl IntoResponse {
   }
 }
 
-#[async_trait::async_trait]
 impl<S: Send + Sync> FromRequestParts<S> for Auth {
   type Rejection = Response;
 
@@ -75,6 +74,18 @@ impl<S: Send + Sync> FromRequestParts<S> for Auth {
     }
 
     Ok(Auth)
+  }
+}
+
+impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Auth {
+  type Rejection = Infallible;
+
+  async fn from_request_parts(
+    parts: &mut Parts,
+    state: &S,
+  ) -> Result<Option<Self>, Self::Rejection> {
+    let auth = <Auth as FromRequestParts<S>>::from_request_parts(parts, state);
+    Ok(auth.await.ok())
   }
 }
 

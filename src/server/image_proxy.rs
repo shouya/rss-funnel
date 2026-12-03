@@ -58,14 +58,14 @@ impl Default for ClientInner {
   fn default() -> Self {
     Self {
       proxy: None,
-      client: reqwest::Client::new(),
+      client: crate::client::http_client_builder().build().unwrap(),
     }
   }
 }
 
 impl ClientInner {
   fn from_config(config: &Config) -> Self {
-    let mut client = reqwest::Client::builder();
+    let mut client = crate::client::http_client_builder();
     if let Some(proxy) = &config.proxy {
       client = client.proxy(reqwest::Proxy::all(proxy).unwrap());
     }
@@ -184,10 +184,12 @@ async fn handler(
   Ok(res)
 }
 
+/// Indicate what goes in the referer header when requesting the image url
 #[derive(
-  Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
+  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
 )]
 #[serde(rename_all = "snake_case")]
+#[schemars(title = "referer", inline, extend("default" = "image_url"))]
 enum Referer {
   None,
   #[default]
@@ -195,67 +197,6 @@ enum Referer {
   ImageUrlDomain,
   #[serde(untagged)]
   Fixed(String),
-}
-
-// Variant level #[serde(untagged)] is not supported by schemars, see
-// https://github.com/GREsau/schemars/issues/222.
-impl JsonSchema for Referer {
-  fn schema_name() -> String {
-    "referer".to_string()
-  }
-
-  fn is_referenceable() -> bool {
-    false
-  }
-
-  fn json_schema(
-    _gen: &mut schemars::r#gen::SchemaGenerator,
-  ) -> schemars::schema::Schema {
-    use schemars::schema::{
-      InstanceType, Metadata, SchemaObject, SingleOrVec, SubschemaValidation,
-    };
-
-    let metadata = Metadata {
-      title: Some("referer".to_string()),
-      description: Some("Indicate what goes in the referer header when requesting the image url".to_string()),
-      default: Some("image_url".into()),
-      ..Default::default()
-    };
-
-    let subschemas = SubschemaValidation {
-      any_of: Some(vec![
-        SchemaObject {
-          instance_type: Some(SingleOrVec::Single(Box::new(
-            InstanceType::String,
-          ))),
-          enum_values: Some(vec![
-            "none".into(),
-            "image_url".into(),
-            "image_url_domain".into(),
-            "post_url".into(),
-            "post_url_domain".into(),
-          ]),
-          ..Default::default()
-        }
-        .into(),
-        SchemaObject {
-          instance_type: Some(SingleOrVec::Single(Box::new(
-            InstanceType::String,
-          ))),
-          ..Default::default()
-        }
-        .into(),
-      ]),
-      ..Default::default()
-    };
-
-    SchemaObject {
-      metadata: Some(Box::new(metadata)),
-      subschemas: Some(Box::new(subschemas)),
-      ..Default::default()
-    }
-    .into()
-  }
 }
 
 impl Referer {
@@ -275,10 +216,12 @@ impl Referer {
   }
 }
 
+/// Indicate what goes in the user-agent header when requesting the image url
 #[derive(
-  Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
+  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
 )]
 #[serde(rename_all = "snake_case")]
+#[schemars(title = "user_agent", inline, extend("default" = "transparent"))]
 enum UserAgent {
   None,
   #[default]
@@ -302,63 +245,6 @@ impl UserAgent {
       }
       Self::Fixed(s) => Ok(Some(s.clone())),
     }
-  }
-}
-
-impl JsonSchema for UserAgent {
-  fn schema_name() -> String {
-    "user_agent".to_string()
-  }
-
-  fn is_referenceable() -> bool {
-    false
-  }
-
-  fn json_schema(
-    _gen: &mut schemars::r#gen::SchemaGenerator,
-  ) -> schemars::schema::Schema {
-    use schemars::schema::{
-      InstanceType, Metadata, SchemaObject, SingleOrVec, SubschemaValidation,
-    };
-
-    let metadata = Metadata {
-      title: Some("user_agent".to_string()),
-      description: Some("Indicate what goes in the user-agent header when requesting the image url".to_string()),
-      default: Some("transparent".into()),
-      ..Default::default()
-    };
-
-    let subschemas = SubschemaValidation {
-      any_of: Some(vec![
-        SchemaObject {
-          instance_type: Some(SingleOrVec::Single(Box::new(
-            InstanceType::String,
-          ))),
-          enum_values: Some(vec![
-            "none".into(),
-            "transparent".into(),
-            "rss_funnel".into(),
-          ]),
-          ..Default::default()
-        }
-        .into(),
-        SchemaObject {
-          instance_type: Some(SingleOrVec::Single(Box::new(
-            InstanceType::String,
-          ))),
-          ..Default::default()
-        }
-        .into(),
-      ]),
-      ..Default::default()
-    };
-
-    SchemaObject {
-      metadata: Some(Box::new(metadata)),
-      subschemas: Some(Box::new(subschemas)),
-      ..Default::default()
-    }
-    .into()
   }
 }
 

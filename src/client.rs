@@ -11,6 +11,20 @@ use crate::{error::Result, feed::Feed};
 
 use self::cache::{Response, ResponseCache};
 
+pub fn http_client_builder() -> reqwest::ClientBuilder {
+  reqwest::Client::builder().tls_certs_only(bundled_root_certs())
+}
+
+pub fn blocking_http_client_builder() -> reqwest::blocking::ClientBuilder {
+  reqwest::blocking::Client::builder().tls_certs_only(bundled_root_certs())
+}
+
+fn bundled_root_certs() -> impl Iterator<Item = reqwest::Certificate> {
+  webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|der| {
+    reqwest::Certificate::from_der(der).expect("bundled root is valid DER")
+  })
+}
+
 #[serde_with::skip_serializing_none]
 #[derive(
   JsonSchema, Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, Hash,
@@ -43,12 +57,12 @@ pub struct ClientConfig {
   /// The maximum time a response is kept in the cache (Format: "4s",
   /// 10m", "1h", "1d")
   #[serde(default)]
-  #[serde(deserialize_with = "duration_str::deserialize_option_duration")]
+  #[serde(deserialize_with = "duration_str::deserialize_duration")]
   #[schemars(with = "String")]
   pub cache_ttl: Option<Duration>,
   /// Request timeout (Format: "4s", "10m", "1h", "1d")
   #[serde(default)]
-  #[serde(deserialize_with = "duration_str::deserialize_option_duration")]
+  #[serde(deserialize_with = "duration_str::deserialize_duration")]
   #[schemars(with = "String")]
   pub timeout: Option<Duration>,
   /// Sometimes the feed doesn't report a correct content type, so we
@@ -70,7 +84,7 @@ impl ClientConfig {
   }
 
   fn to_builder(&self) -> Result<reqwest::ClientBuilder> {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = http_client_builder();
 
     if let Some(user_agent) = &self.user_agent {
       builder = builder.user_agent(user_agent);
@@ -230,10 +244,14 @@ impl Client {
 mod tests {
   use super::*;
 
+  fn test_http_client() -> reqwest::Client {
+    http_client_builder().build().unwrap()
+  }
+
   #[tokio::test]
   async fn test_client_cache() {
     let client =
-      Client::new(1, Duration::from_secs(1), reqwest::Client::new(), None);
+      Client::new(1, Duration::from_secs(1), test_http_client(), None);
     let url = Url::parse("http://example.com").unwrap();
     let body: Box<str> = "foo".into();
     let response = Response::new(
@@ -260,7 +278,7 @@ mod tests {
   #[tokio::test]
   async fn test_client() {
     let client =
-      Client::new(0, Duration::from_secs(1), reqwest::Client::new(), None);
+      Client::new(0, Duration::from_secs(1), test_http_client(), None);
     let url = Url::parse(YT_SCISHOW_FEED_URL).unwrap();
     let resp = client.get(&url).await.unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);

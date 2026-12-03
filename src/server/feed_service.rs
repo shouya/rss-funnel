@@ -6,7 +6,7 @@ use axum::{
   response::{IntoResponse, Response},
 };
 use http::StatusCode;
-use rand::{TryRngCore as _, rngs::OsRng};
+use rand::{TryRng as _, rngs::SysRng};
 use tokio::sync::RwLock;
 use tower::Service;
 use tracing::info;
@@ -105,7 +105,7 @@ impl FeedService {
     drop(inner);
 
     let mut buffer = [0u8; 32];
-    OsRng
+    SysRng
       .try_fill_bytes(&mut buffer)
       .expect("Failed to generate session id.");
     let mut session_id = String::with_capacity(32 * 2);

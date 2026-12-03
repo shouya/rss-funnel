@@ -766,7 +766,7 @@ fn fix_escaping_in_extension_attr(feed: &mut atom_syndication::Feed) {
   // escape them back when serializing the feed, so we need to do it ourselves
   for entry in &mut feed.entries {
     for elems in entry.extensions.values_mut() {
-      for (_ns2, exts) in elems.iter_mut() {
+      for exts in elems.values_mut() {
         for ext in exts {
           if let Some(url) = ext.attrs.get_mut("url") {
             *url = url.replace('&', "&amp;");

@@ -139,7 +139,7 @@ impl ServerConfig {
     }
 
     let feed_service_router = Router::new()
-      .route("/:endpoint", get(FeedService::handler))
+      .route("/{endpoint}", get(FeedService::handler))
       .fallback(get(|| async {
         (StatusCode::NOT_FOUND, "Endpoint not found")
       }))

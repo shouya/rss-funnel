@@ -9,7 +9,7 @@ const RELATIVE_URL_PROPERTIES: [(&str, &str); 3] = [
 
 /// Convert relative URLs in an HTML document to absolute URLs.
 pub fn convert_relative_url(html: &mut Html, base_url: &str) {
-  use html5ever::{LocalName, QualName, namespace_url, ns};
+  use html5ever::{LocalName, QualName, ns};
   lazy_static::lazy_static! {
     static ref SELECTORS: Vec<(Selector, &'static str)> = {
       RELATIVE_URL_PROPERTIES
@@ -33,7 +33,9 @@ pub fn convert_relative_url(html: &mut Html, base_url: &str) {
       };
 
       let attr_name = QualName::new(None, ns!(), LocalName::from(*attr));
-      let Some(attr_value) = elem.attrs.get_mut(&attr_name) else {
+      let Some((_, attr_value)) =
+        elem.attrs.iter_mut().find(|(name, _)| *name == attr_name)
+      else {
         continue;
       };
 

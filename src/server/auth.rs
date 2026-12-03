@@ -12,7 +12,6 @@ use super::feed_service::FeedService;
 
 pub struct Auth;
 
-#[async_trait::async_trait]
 impl<S: Send + Sync> FromRequestParts<S> for Auth {
   type Rejection = Response;
 

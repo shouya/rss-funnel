@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use async_trait::async_trait;
 use axum::RequestExt;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Query};
@@ -150,7 +149,6 @@ impl EndpointParam {
   }
 }
 
-#[async_trait]
 impl<S> FromRequestParts<S> for EndpointParam
 where
   S: Send + Sync,

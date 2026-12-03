@@ -453,6 +453,6 @@ fn santize_html(html: &str, base: Option<Url>) -> String {
 }
 
 fn rand_id() -> String {
-  use rand::Rng as _;
+  use rand::RngExt as _;
   rand::rng().random::<u64>().to_string()
 }

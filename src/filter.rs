@@ -284,30 +284,19 @@ macro_rules! define_filters {
         }
       }
 
-      pub fn schema_for_all() -> HashMap<String, schemars::schema::RootSchema> {
-        let settings = schemars::r#gen::SchemaSettings::draft07().with(|s| {
-          s.option_nullable = true;
-          s.option_add_null_type = false;
-          s.inline_subschemas = true;
-        });
-
+      pub fn schema_for_all() -> HashMap<String, schemars::Schema> {
         [
           $(
             (
               paste::paste! { stringify!([<$variant:snake>]) }.to_string(),
-              settings.clone().into_generator().into_root_schema_for::<$config>()
+              schema_generator().into_root_schema_for::<$config>()
             ),
           )*
         ].into()
       }
 
-      pub fn schema_for(filter: &str) -> Option<schemars::schema::RootSchema> {
-        let settings = schemars::r#gen::SchemaSettings::draft07().with(|s| {
-          s.option_nullable = true;
-          s.option_add_null_type = false;
-          s.inline_subschemas = true;
-        });
-        let generator = settings.into_generator();
+      pub fn schema_for(filter: &str) -> Option<schemars::Schema> {
+        let generator = schema_generator();
         match filter {
           $(paste::paste! { stringify!([<$variant:snake>]) } => {
             Some(generator.into_root_schema_for::<$config>())
@@ -317,6 +306,13 @@ macro_rules! define_filters {
       }
     }
   }
+}
+
+fn schema_generator() -> schemars::SchemaGenerator {
+  schemars::generate::SchemaSettings::draft07()
+    .with(|s| s.inline_subschemas = true)
+    .with_transform(schemars::transform::AddNullable::default())
+    .into_generator()
 }
 
 define_filters!(

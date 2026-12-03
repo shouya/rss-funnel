@@ -147,7 +147,7 @@ async fn test_endpoint(feed_defn: RootConfig, test_config: &TestConfig) {
       feed_defn.endpoints().map(|e| e.path.clone()).collect();
     eprintln!(
       "endpoint {} not found (available endpoints: {:?})",
-      &test_config.endpoint, endpoints
+      test_config.endpoint, endpoints
     );
     return;
   };

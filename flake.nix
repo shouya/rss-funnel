@@ -39,6 +39,8 @@
               ./inspector/src
               ./inspector/package.json
               ./inspector/pnpm-lock.yaml
+              ./inspector/pnpm-workspace.yaml
+              ./inspector/.babelrc
             ];
           };
           nativeBuildInputs = [
@@ -51,7 +53,7 @@
             inherit (final) pname version src;
             pnpm = pnpmPkg;
             fetcherVersion = 5;
-            hash = "sha256-Y+0yOHmCgbIvJqFkBAdo4nQfCKpC6dXPTXnxqJgZljw=";
+            hash = "sha256-uhaNXb1jHoY1VN+5dqQzwrQ4ALNtNmU408RbP7ojoyQ=";
           };
 
           installPhase = ''
@@ -84,11 +86,13 @@
         apps.default = flake-utils.lib.mkApp {drv = rss-funnel;};
 
         devShells.default = craneLib.devShell {
-          checks = self.checks.${system};
+          
           RUST_SRC_PATH = "${fenixPkgs.complete.rust-src}/lib/rustlib/src/rust/library";
 
           packages = [
             fenixPkgs.rust-analyzer
+            pkgs.pkg-config
+            pkgs.nodejs
             pnpmPkg
           ];
         };

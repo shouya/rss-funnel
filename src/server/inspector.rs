@@ -8,7 +8,7 @@ use axum::{
   routing::{get, post},
 };
 use http::{StatusCode, Uri};
-use schemars::schema::RootSchema;
+use schemars::Schema;
 use serde_json::json;
 use tracing::info;
 
@@ -29,7 +29,7 @@ pub fn router() -> Router {
     .route("/logout", get(handle_logout))
     .route("/_inspector/index.html", get(inspector_page_handler))
     .route("/_inspector/login.html", get(login_page_handler))
-    .route("/_inspector/dist/*file", get(static_handler))
+    .route("/_inspector/dist/{*file}", get(static_handler))
     .route("/_inspector/config", get(config_handler))
     .route("/_inspector/filter_schema", get(filter_schema_handler))
     .route("/_inspector/preview", get(preview_handler))
@@ -108,7 +108,7 @@ struct FilterSchemaHandlerParams {
 async fn filter_schema_handler(
   Query(params): Query<FilterSchemaHandlerParams>,
   _auth: Auth,
-) -> Result<Json<HashMap<String, RootSchema>>, BadRequest<String>> {
+) -> Result<Json<HashMap<String, Schema>>, BadRequest<String>> {
   if params.filters == "all" {
     return Ok(Json(FilterConfig::schema_for_all()));
   }

@@ -44,7 +44,7 @@ pub fn router() -> Router {
     .route("/logout", routing::get(login::handle_logout))
     // requires login
     .route("/endpoints", routing::get(handle_endpoint_list))
-    .route("/endpoint/:path", routing::get(handle_endpoint))
+    .route("/endpoint/{path}", routing::get(handle_endpoint))
     .route("/sprite.svg", routing::get(handle_sprite))
 }
 
@@ -70,8 +70,7 @@ impl AutoReload {
   }
 }
 
-#[async_trait::async_trait]
-impl<S> axum::extract::FromRequestParts<S> for AutoReload {
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for AutoReload {
   type Rejection = Infallible;
 
   async fn from_request_parts(

@@ -75,55 +75,29 @@ impl ProxySettings {
 }
 
 impl JsonSchema for ProxySettings {
-  fn schema_name() -> String {
-    "ImageProxySettings".to_owned()
+  fn schema_name() -> Cow<'static, str> {
+    "ImageProxySettings".into()
   }
 
   fn json_schema(
-    generator: &mut schemars::r#gen::SchemaGenerator,
-  ) -> schemars::schema::Schema {
-    use schemars::schema::{
-      InstanceType, Metadata, Schema, SchemaObject, SingleOrVec,
-      SubschemaValidation,
-    };
-
-    let variant1_metadata = Metadata {
-      title: Some("ExternalProxySettings".to_owned()),
-      description: Some("Settings for an external image proxy.".to_owned()),
-      ..Metadata::default()
-    };
-    let variant1_inner = ExternalProxySettings::json_schema(generator);
-    let mut variant1 = SchemaObject {
-      instance_type: Some(SingleOrVec::Single(Box::new(InstanceType::Object))),
-      metadata: Some(Box::new(variant1_metadata)),
-      ..Default::default()
-    };
-    variant1
-      .object()
-      .properties
-      .insert("external".to_string(), variant1_inner);
-    variant1.object().required =
-      vec!["external".to_string()].into_iter().collect();
-    let variant1: Schema = variant1.into();
-
-    let variant2 = crate::server::image_proxy::Config::json_schema(generator);
-    let subschema = SubschemaValidation {
-      any_of: Some(vec![variant1, variant2]),
-      ..Default::default()
-    };
-
-    let metadata = Metadata {
-      title: Some("ImageProxySettings".to_owned()),
-      description: Some("Settings for the image proxy.".to_owned()),
-      ..Metadata::default()
-    };
-
-    SchemaObject {
-      metadata: Some(Box::new(metadata)),
-      subschemas: Some(Box::new(subschema)),
-      ..Default::default()
-    }
-    .into()
+    generator: &mut schemars::SchemaGenerator,
+  ) -> schemars::Schema {
+    let external = ExternalProxySettings::json_schema(generator);
+    let internal = crate::server::image_proxy::Config::json_schema(generator);
+    schemars::json_schema!({
+      "title": "ImageProxySettings",
+      "description": "Settings for the image proxy.",
+      "anyOf": [
+        {
+          "type": "object",
+          "title": "ExternalProxySettings",
+          "description": "Settings for an external image proxy.",
+          "properties": { "external": external },
+          "required": ["external"]
+        },
+        internal
+      ]
+    })
   }
 }
 
@@ -196,13 +170,9 @@ fn rewrite_html(
     Ok(())
   });
 
-  let res = lol_html::rewrite_str(
-    html,
-    RewriteStrSettings {
-      element_content_handlers: vec![rewrite],
-      ..RewriteStrSettings::default()
-    },
-  );
+  let settings =
+    RewriteStrSettings::new().append_element_content_handler(rewrite);
+  let res = lol_html::rewrite_str(html, settings);
 
   match res {
     Ok(html) => Some(html),

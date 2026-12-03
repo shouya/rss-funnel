@@ -123,7 +123,11 @@ impl<'js> Node<'js> {
 
     let attr_name =
       QualName::new(None, namespace_url!(""), LocalName::from(name));
-    elem.attrs.insert(attr_name, value.into());
+    let value = value.into();
+    match elem.attrs.iter_mut().find(|(name, _)| *name == attr_name) {
+      Some((_, old_value)) => *old_value = value,
+      None => elem.attrs.push((attr_name, value)),
+    }
     Ok(())
   }
 
@@ -138,7 +142,7 @@ impl<'js> Node<'js> {
     };
 
     let attr_name = QualName::new(None, ns!(), LocalName::from(name));
-    elem.attrs.remove(&attr_name);
+    elem.attrs.retain(|(name, _)| *name != attr_name);
     Ok(())
   }
 

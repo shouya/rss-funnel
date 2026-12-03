@@ -31,7 +31,7 @@ pub fn render_endpoint_list_page(
 
         button .button
           name="reload"
-          hx-get=(format!("/_/endpoints"))
+          hx-get=(relative_path("_/endpoints"))
           hx-target="main"
           hx-select="main"
           title="Reload config file" {

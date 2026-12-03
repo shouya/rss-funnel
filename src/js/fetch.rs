@@ -103,7 +103,9 @@ pub(super) async fn fetch(
   params: Opt<AsJson<RequestParams>>,
 ) -> Result<Response, rquickjs::Error> {
   let params = params.into_inner().map(|x| x.0).unwrap_or_default();
-  let client = reqwest::Client::new();
+  let client = crate::client::http_client_builder()
+    .build()
+    .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
   let mut builder = client.request(params.method.into(), url);
 
   for (k, v) in params.headers {
