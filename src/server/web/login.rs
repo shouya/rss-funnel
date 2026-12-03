@@ -6,7 +6,7 @@ use axum::{
   response::{IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::CookieJar;
-use http::request::Parts;
+use http::{StatusCode, request::Parts};
 use maud::{DOCTYPE, PreEscaped, html};
 
 use crate::{server::feed_service::FeedService, util::relative_path};
@@ -56,8 +56,10 @@ impl<S: Send + Sync> FromRequestParts<S> for Auth {
         .await
         .map_err(axum::response::IntoResponse::into_response)?;
 
-    if !feed_service.requires_auth().await {
-      return Ok(Auth);
+    if !feed_service.has_auth().await {
+      return Err(
+        (StatusCode::NOT_FOUND, "Endpoint not found").into_response(),
+      );
     }
 
     let cookie_jar = CookieJar::from_request_parts(parts, state)

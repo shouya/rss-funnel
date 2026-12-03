@@ -86,13 +86,16 @@ impl FeedService {
     inner.root_config.clone()
   }
 
-  pub async fn requires_auth(&self) -> bool {
+  pub async fn has_auth(&self) -> bool {
     let inner = self.inner.read().await;
     inner.root_config.auth.is_some()
   }
 
   pub async fn validate_session_id(&self, session_id: &str) -> bool {
     let inner = self.inner.read().await;
+    if inner.root_config.auth.is_none() {
+      return false;
+    }
     inner.session_id.as_deref() == Some(session_id)
   }
 
@@ -159,6 +162,9 @@ impl FeedService {
       }
     }
 
+    if inner.root_config.auth != feed_defn.auth {
+      inner.session_id = None;
+    }
     inner.root_config = Arc::new(feed_defn);
     inner.endpoints = endpoints;
     true

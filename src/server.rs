@@ -8,7 +8,7 @@ use std::{path::Path, sync::Arc};
 
 use axum::{
   Extension, Router,
-  response::{IntoResponse, Redirect},
+  response::{IntoResponse, Redirect, Response},
   routing::get,
 };
 use clap::Parser;
@@ -35,18 +35,6 @@ pub struct ServerConfig {
     env = "RSS_FUNNEL_BIND"
   )]
   bind: Arc<str>,
-
-  /// Whether to enable the web UI
-  #[clap(
-    long,
-    action = clap::ArgAction::Set,
-    num_args = 0..=1,
-    require_equals = true,
-    default_value = "true",
-    default_missing_value = "true",
-    env = "RSS_FUNNEL_WEB_UI"
-  )]
-  web_ui: bool,
 
   /// Watch the config file for changes and restart the server
   #[clap(long, short, env = "RSS_FUNNEL_WATCH")]
@@ -116,17 +104,6 @@ impl ServerConfig {
   }
 
   pub fn router(&self, feed_service: FeedService) -> Router {
-    let mut routes = Router::new();
-
-    if self.web_ui {
-      routes = routes
-        .nest("/_/", web::router())
-        .route("/", get(redirect_to_home));
-    } else {
-      routes =
-        routes.route("/", get(|| async { "rss-funnel is up and running!" }));
-    }
-
     let feed_service_router = Router::new()
       .route("/{endpoint}", get(FeedService::handler))
       .fallback(get(|| async {
@@ -134,18 +111,22 @@ impl ServerConfig {
       }))
       .layer(CompressionLayer::new().gzip(true));
 
-    routes = routes
+    Router::new()
+      .nest("/_/", web::router())
+      .route("/", get(handle_root))
       // deprecated, will be removed on 0.2
       .route("/health", get(|| async { "ok" }))
       .route("/_health", get(|| async { "ok" }))
       .merge(image_proxy::router())
       .merge(feed_service_router)
-      .layer(Extension(feed_service));
-
-    routes
+      .layer(Extension(feed_service))
   }
 
   pub async fn serve(self, feed_service: FeedService) -> Result<()> {
+    if !feed_service.has_auth().await {
+      info!("web UI disabled (auth not configured)");
+    }
+
     info!("listening on {}", &self.bind);
     let listener = tokio::net::TcpListener::bind(&*self.bind).await?;
 
@@ -166,7 +147,13 @@ impl ServerConfig {
   }
 }
 
-async fn redirect_to_home() -> impl IntoResponse {
-  let home_path = relative_path("_/");
-  Redirect::temporary(&home_path)
+async fn handle_root(
+  Extension(feed_service): Extension<FeedService>,
+) -> Response {
+  if feed_service.has_auth().await {
+    let home_path = relative_path("_/");
+    Redirect::temporary(&home_path).into_response()
+  } else {
+    "rss-funnel is up and running!".into_response()
+  }
 }

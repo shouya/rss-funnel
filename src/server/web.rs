@@ -6,7 +6,8 @@ use std::{borrow::Cow, convert::Infallible};
 
 use axum::{
   Extension, Router,
-  extract::Path,
+  extract::{Path, Request},
+  middleware::{self, Next},
   response::{IntoResponse, Redirect, Response},
   routing,
 };
@@ -46,6 +47,19 @@ pub fn router() -> Router {
     .route("/endpoints", routing::get(handle_endpoint_list))
     .route("/endpoint/{path}", routing::get(handle_endpoint))
     .route("/sprite.svg", routing::get(handle_sprite))
+    .layer(middleware::from_fn(require_auth_configured))
+}
+
+async fn require_auth_configured(
+  Extension(service): Extension<FeedService>,
+  request: Request,
+  next: Next,
+) -> Response {
+  if !service.has_auth().await {
+    return (StatusCode::NOT_FOUND, "Endpoint not found").into_response();
+  }
+
+  next.run(request).await
 }
 
 async fn handle_sprite() -> impl IntoResponse {
