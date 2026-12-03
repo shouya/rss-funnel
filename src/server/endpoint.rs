@@ -11,7 +11,6 @@ use axum::extract::{FromRequestParts, Query};
 use axum::response::IntoResponse;
 use http::header::HOST;
 use http::request::Parts;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tower::Service;
@@ -28,9 +27,7 @@ use crate::source::{Source, SourceConfig};
 type Request = http::Request<Body>;
 type Response = http::Response<Body>;
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EndpointConfig {
   pub path: Arc<str>,
   pub note: Option<String>,
@@ -72,9 +69,7 @@ impl EndpointConfig {
   }
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EndpointServiceConfig {
   #[serde(default)]
   pub source: SourceConfig,

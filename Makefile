@@ -12,7 +12,6 @@ PLATFORM_aarch64-unknown-linux-musl = linux/arm64/v8
 SOURCES := $(wildcard **/*.rs) Cargo.toml Cargo.lock
 
 .PHONY: \
-	inspector-assets \
 	$(IMAGE_NAME)\:$(VERSION) \
 	$(IMAGE_NAME)\:latest \
 	$(IMAGE_NAME)\:nightly \
@@ -29,18 +28,15 @@ SOURCES := $(wildcard **/*.rs) Cargo.toml Cargo.lock
 print-version:
 	@echo $(IMAGE_NAME):$(VERSION)
 
-inspector-assets:
-	cd inspector && pnpm install && pnpm build
-
-target/x86_64-unknown-linux-musl/release/$(APP_NAME): $(SOURCES) inspector-assets
+target/x86_64-unknown-linux-musl/release/$(APP_NAME): $(SOURCES)
 	cross build --release --target x86_64-unknown-linux-musl
 
-target/aarch64-unknown-linux-musl/release/$(APP_NAME): $(SOURCES) inspector-assets
+target/aarch64-unknown-linux-musl/release/$(APP_NAME): $(SOURCES)
 # https://github.com/cross-rs/cross/issues/724
 	cargo clean
 	cross build --release --target aarch64-unknown-linux-musl
 
-target/arm-unknown-linux-gnueabihf/release/$(APP_NAME): $(SOURCES) inspector-assets
+target/arm-unknown-linux-gnueabihf/release/$(APP_NAME): $(SOURCES)
 	cargo clean
 	cross build --release --target arm-unknown-linux-gnueabihf --features bindgen
 

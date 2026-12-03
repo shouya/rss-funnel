@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use futures::{StreamExt, stream};
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -18,9 +17,7 @@ use super::{FeedFilter, FeedFilterConfig, FilterContext};
 const DEFAULT_PARALLELISM: usize = 20;
 const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FullTextConfig {
   /// The maximum number of concurrent requests
   parallelism: Option<usize>,

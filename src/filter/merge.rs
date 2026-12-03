@@ -1,5 +1,4 @@
 use futures::{StreamExt, stream};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::client::ClientConfig;
@@ -11,9 +10,7 @@ use crate::util::SingleOrVec;
 
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(untagged)]
 #[allow(clippy::large_enum_variant)]
 pub enum MergeConfig {
@@ -23,17 +20,13 @@ pub enum MergeConfig {
   Full(MergeFullConfig),
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct MergeSimpleConfig {
   pub source: SingleOrVec<SimpleSourceConfig>,
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MergeFullConfig {
   /// Source configuration
   pub source: SingleOrVec<SimpleSourceConfig>,

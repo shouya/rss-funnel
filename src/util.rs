@@ -72,12 +72,9 @@ mod app_base {
 pub use self::app_base::app_base_from_env;
 
 mod single_or_vec {
-  use schemars::JsonSchema;
   use serde::{Deserialize, Serialize};
 
-  #[derive(
-    JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-  )]
+  #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
   #[serde(untagged)]
   pub enum SingleOrVec<T> {
     /// A single entry

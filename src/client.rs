@@ -9,7 +9,6 @@ use std::{
 use lru::LruCache;
 use mime::Mime;
 use reqwest::header::HeaderMap;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 use url::Url;
@@ -38,7 +37,7 @@ fn bundled_root_certs() -> impl Iterator<Item = reqwest::Certificate> {
 
 #[serde_with::skip_serializing_none]
 #[derive(
-  JsonSchema, Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, Hash,
+  Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, Hash,
 )]
 pub struct ClientConfig {
   /// The "user-agent" header to send with requests
@@ -69,12 +68,10 @@ pub struct ClientConfig {
   /// 10m", "1h", "1d")
   #[serde(default)]
   #[serde(deserialize_with = "duration_str::deserialize_duration")]
-  #[schemars(with = "String")]
   pub cache_ttl: Option<Duration>,
   /// Request timeout (Format: "4s", "10m", "1h", "1d")
   #[serde(default)]
   #[serde(deserialize_with = "duration_str::deserialize_duration")]
-  #[schemars(with = "String")]
   pub timeout: Option<Duration>,
   /// Deprecated: applies only to the feed sources fetched with this
   /// client, and will be removed in a future version.

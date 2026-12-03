@@ -1,5 +1,4 @@
 use dom_smoothie::Readability;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -8,9 +7,7 @@ use crate::feed::Feed;
 
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 /// The `simplify_html` filter simplifies the HTML content of
 /// posts. There is no configuration.
 pub struct SimplifyHtmlConfig {}

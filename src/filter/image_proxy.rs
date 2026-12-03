@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 use url::Url;
@@ -10,9 +9,7 @@ use crate::{error::Result, feed::Feed};
 
 const IMAGE_PROXY_ROUTE: &str = "_image";
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Config {
   /// Only rewrite images whose url matches one of the given
   /// domains. Globbing is supported: "*.example.com" matches
@@ -74,36 +71,7 @@ impl ProxySettings {
   }
 }
 
-impl JsonSchema for ProxySettings {
-  fn schema_name() -> Cow<'static, str> {
-    "ImageProxySettings".into()
-  }
-
-  fn json_schema(
-    generator: &mut schemars::SchemaGenerator,
-  ) -> schemars::Schema {
-    let external = ExternalProxySettings::json_schema(generator);
-    let internal = crate::server::image_proxy::Config::json_schema(generator);
-    schemars::json_schema!({
-      "title": "ImageProxySettings",
-      "description": "Settings for the image proxy.",
-      "anyOf": [
-        {
-          "type": "object",
-          "title": "ExternalProxySettings",
-          "description": "Settings for an external image proxy.",
-          "properties": { "external": external },
-          "required": ["external"]
-        },
-        internal
-      ]
-    })
-  }
-}
-
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 struct ExternalProxySettings {
   /// The base URL to append the images to.
   base: Url,

@@ -7,7 +7,6 @@ use std::{
 use either::Either;
 use mime::Mime;
 use regex::Regex;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -26,7 +25,7 @@ lazy_static::lazy_static! {
   static ref VAR_RE: Regex = Regex::new(r"\$\{(?<name>\w+)\}").unwrap();
 }
 
-#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 /// # Feed source
 pub enum SourceConfig {
   #[default]
@@ -47,14 +46,10 @@ pub enum SourceConfig {
   Templated(Templated),
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SimpleSourceConfig(pub String);
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Templated {
   /// The url of the source
   pub template: String,
@@ -64,9 +59,7 @@ pub struct Templated {
   placeholders: BTreeMap<String, Placeholder>,
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Placeholder {
   /// The default value of the placeholder. If not set, the placeholder
   /// is required.
@@ -170,9 +163,7 @@ pub enum Location {
   Templated(Templated),
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FromScratch {
   /// The format of the feed
   pub format: FeedFormat,

@@ -12,7 +12,7 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-        inherit (pkgs) lib stdenv;
+        inherit (pkgs) lib;
 
         fenixPkgs = fenix.packages.${system};
         toolchain = fenixPkgs.fromToolchainFile {
@@ -29,52 +29,12 @@
           ];
         };
 
-        pnpmPkg = pkgs.pnpm_12;
-        inspector-ui = stdenv.mkDerivation (final: {
-          pname = "rss-funnel-inspector-ui";
-          version = "0.0.0";
-          src = lib.fileset.toSource {
-            root = ./inspector;
-            fileset = lib.fileset.unions [
-              ./inspector/src
-              ./inspector/package.json
-              ./inspector/pnpm-lock.yaml
-              ./inspector/pnpm-workspace.yaml
-              ./inspector/.babelrc
-            ];
-          };
-          nativeBuildInputs = [
-            pkgs.nodejs
-            pnpmPkg
-            pkgs.pnpmConfigHook
-            pkgs.pnpmBuildHook
-          ];
-          pnpmDeps = pkgs.fetchPnpmDeps {
-            inherit (final) pname version src;
-            pnpm = pnpmPkg;
-            fetcherVersion = 5;
-            hash = "sha256-uhaNXb1jHoY1VN+5dqQzwrQ4ALNtNmU408RbP7ojoyQ=";
-          };
-
-          installPhase = ''
-            runHook preInstall
-            mkdir -p $out/lib
-            cp -r dist/* $out/lib/
-            runHook postInstall
-          '';
-        });
-
         depsArgs = {
           inherit src;
           strictDeps = true;
           nativeBuildInputs = [pkgs.pkg-config];
         };
         buildArgs = depsArgs // {
-          preBuild = ''
-            mkdir -p inspector/dist/
-            cp -r ${inspector-ui}/lib/* inspector/dist/
-          '';
-          nativeBuildInputs = [inspector-ui];
           cargoArtifacts = craneLib.buildDepsOnly depsArgs;
           cargoTestCommand = "cargo test --profile release --features _test-offline";
         };
@@ -92,8 +52,6 @@
           packages = [
             fenixPkgs.rust-analyzer
             pkgs.pkg-config
-            pkgs.nodejs
-            pnpmPkg
           ];
         };
       });

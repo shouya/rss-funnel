@@ -1,12 +1,9 @@
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 use crate::{error::Result, feed::Feed};
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 /// The note filter has no effect. It serves only documentation
 /// purposes. Supports HTML.

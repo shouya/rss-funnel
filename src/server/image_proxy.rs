@@ -4,7 +4,6 @@ use axum::{
   Extension, Router, body::Body, extract::Query, response::IntoResponse,
 };
 use http::HeaderValue;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -186,10 +185,9 @@ async fn handler(
 
 /// Indicate what goes in the referer header when requesting the image url
 #[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
+  Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
 )]
 #[serde(rename_all = "snake_case")]
-#[schemars(title = "referer", inline, extend("default" = "image_url"))]
 enum Referer {
   None,
   #[default]
@@ -218,10 +216,9 @@ impl Referer {
 
 /// Indicate what goes in the user-agent header when requesting the image url
 #[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
+  Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
 )]
 #[serde(rename_all = "snake_case")]
-#[schemars(title = "user_agent", inline, extend("default" = "transparent"))]
 enum UserAgent {
   None,
   #[default]
@@ -249,7 +246,7 @@ impl UserAgent {
 }
 
 #[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
+  Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
 )]
 pub struct Config {
   referer: Option<Referer>,

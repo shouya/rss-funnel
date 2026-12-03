@@ -1,38 +1,29 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{error::Result, feed::Feed};
 
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(untagged)]
 pub enum LimitConfig {
   Count(LimitByCount),
   Duration(LimitByDuration),
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 /// Only this many posts are kept.
 pub struct LimitByCount(usize);
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 /// Only posts published within this duration are kept. (Examples: "1d", "3w")
 pub struct LimitByDuration(
-  #[serde(deserialize_with = "duration_str::deserialize_duration")]
-  #[schemars(with = "String")]
-  Duration,
+  #[serde(deserialize_with = "duration_str::deserialize_duration")] Duration,
 );
 
 pub struct Limit {

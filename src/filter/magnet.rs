@@ -1,6 +1,5 @@
 use regex::Regex;
 use rss::Enclosure;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -11,9 +10,7 @@ use crate::{
 
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 /// Find magnet link discovered in the body of entries and save it in
 /// the enclosure (RSS)/link (Atom). The resulting feed can be used in
 /// a torrent client.

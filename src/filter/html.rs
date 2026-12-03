@@ -8,7 +8,6 @@
 
 use chrono::{DateTime, FixedOffset};
 use ego_tree::NodeId;
-use schemars::JsonSchema;
 use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 
@@ -25,9 +24,7 @@ use super::{FeedFilter, FeedFilterConfig, FilterContext};
 ///       - img[src$=".gif"]<br>
 ///       - span.ads
 #[doc(alias = "remove_element")]
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct RemoveElementConfig {
   selectors: Vec<String>,
@@ -116,9 +113,7 @@ impl FeedFilter for RemoveElement {
 /// ```yaml
 ///   - keep_element: img[src$=".gif"]
 /// ```
-#[derive(
-  JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct KeepElementConfig {
   selector: String,
@@ -202,9 +197,7 @@ impl FeedFilter for KeepElement {
   }
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SplitConfig {
   /// The CSS selector for the title elements. The textContent of the
   /// selected elements will be used.

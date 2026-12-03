@@ -1,15 +1,12 @@
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 use ego_tree::{NodeId, NodeMut};
 use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
-use schemars::JsonSchema;
 use scraper::{Html, Node};
 use serde::{Deserialize, Serialize};
 
 use crate::{error::Result, feed::Feed, util::fragment_root_node_id};
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 /// Highlight the given keywords in the post's body
 pub struct HighlightConfig {
   #[serde(flatten)]
@@ -21,9 +18,7 @@ pub struct HighlightConfig {
   case_sensitive: Option<bool>,
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(untagged)]
 enum KeywordsOrPatterns {
   /// A list of keywords to highlight

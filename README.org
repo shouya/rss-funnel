@@ -45,11 +45,6 @@ Alternatively, you can build it directly from source:
 #+begin_src bash
 git clone https://github.com/shouya/rss-funnel.git
 cd rss-funnel
-
-# First, build the front-end assets
-cd inspector && npm i && npm run build && cd ..
-
-# Then, build the binary
 cargo build --release
 #+end_src
 

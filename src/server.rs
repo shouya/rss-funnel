@@ -1,9 +1,6 @@
-mod auth;
 mod endpoint;
 mod feed_service;
 pub mod image_proxy;
-#[cfg(feature = "inspector-ui")]
-mod inspector;
 mod watcher;
 mod web;
 
@@ -39,8 +36,7 @@ pub struct ServerConfig {
   )]
   bind: Arc<str>,
 
-  /// Whether to enable the inspector UI
-  #[cfg(feature = "inspector-ui")]
+  /// Whether to enable the web UI
   #[clap(
     long,
     action = clap::ArgAction::Set,
@@ -48,9 +44,9 @@ pub struct ServerConfig {
     require_equals = true,
     default_value = "true",
     default_missing_value = "true",
-    env = "RSS_FUNNEL_INSPECTOR_UI"
+    env = "RSS_FUNNEL_WEB_UI"
   )]
-  inspector_ui: bool,
+  web_ui: bool,
 
   /// Watch the config file for changes and restart the server
   #[clap(long, short, env = "RSS_FUNNEL_WATCH")]
@@ -122,18 +118,11 @@ impl ServerConfig {
   pub fn router(&self, feed_service: FeedService) -> Router {
     let mut routes = Router::new();
 
-    #[cfg(feature = "inspector-ui")]
-    if self.inspector_ui {
+    if self.web_ui {
       routes = routes
-        .nest("/", inspector::router())
         .nest("/_/", web::router())
         .route("/", get(redirect_to_home));
     } else {
-      routes =
-        routes.route("/", get(|| async { "rss-funnel is up and running!" }));
-    }
-
-    if !cfg!(feature = "inspector-ui") {
       routes =
         routes.route("/", get(|| async { "rss-funnel is up and running!" }));
     }

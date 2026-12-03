@@ -17,7 +17,6 @@ pub(crate) mod simplify_html;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_with::{StringWithSeparator, formats::CommaSeparator, serde_as};
 use url::Url;
@@ -212,7 +211,7 @@ impl BoxedFilter {
 macro_rules! define_filters {
   ($($variant:ident => $config:ty, $desc:literal);* ;) => {
     paste::paste! {
-      #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+      #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
       #[serde(rename_all = "snake_case")]
       #[allow(clippy::large_enum_variant)]
       pub enum FilterConfig {
@@ -294,36 +293,8 @@ macro_rules! define_filters {
           _ => false,
         }
       }
-
-      pub fn schema_for_all() -> HashMap<String, schemars::Schema> {
-        [
-          $(
-            (
-              paste::paste! { stringify!([<$variant:snake>]) }.to_string(),
-              schema_generator().into_root_schema_for::<$config>()
-            ),
-          )*
-        ].into()
-      }
-
-      pub fn schema_for(filter: &str) -> Option<schemars::Schema> {
-        let generator = schema_generator();
-        match filter {
-          $(paste::paste! { stringify!([<$variant:snake>]) } => {
-            Some(generator.into_root_schema_for::<$config>())
-          })*
-          _ => None,
-        }
-      }
     }
   }
-}
-
-fn schema_generator() -> schemars::SchemaGenerator {
-  schemars::generate::SchemaSettings::draft07()
-    .with(|s| s.inline_subschemas = true)
-    .with_transform(schemars::transform::AddNullable::default())
-    .into_generator()
 }
 
 define_filters!(

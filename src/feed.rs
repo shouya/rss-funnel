@@ -6,7 +6,6 @@ use std::hash::Hash;
 
 use chrono::DateTime;
 use paste::paste;
-use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 use url::Url;
@@ -27,9 +26,7 @@ pub enum Feed {
   Atom(atom_syndication::Feed),
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Copy,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum FeedFormat {
   /// RSS 2.0
@@ -52,13 +49,6 @@ impl Feed {
     match self {
       Feed::Rss(_) => FeedFormat::Rss,
       Feed::Atom(_) => FeedFormat::Atom,
-    }
-  }
-
-  pub fn post_count(&self) -> usize {
-    match self {
-      Feed::Rss(channel) => channel.items.len(),
-      Feed::Atom(feed) => feed.entries.len(),
     }
   }
 

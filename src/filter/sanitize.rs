@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
 use regex::{Regex, RegexBuilder};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -9,9 +8,7 @@ use crate::feed::Feed;
 
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 struct ReplaceConfig {
   from: String,
   to: String,
@@ -19,9 +16,7 @@ struct ReplaceConfig {
   case_sensitive: Option<bool>,
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SanitizeOpConfig {
   /// Remove all occurrences of the string
   remove: Option<String>,
@@ -93,9 +88,7 @@ pub enum SanitizeOp {
   Replace(Regex, String),
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct SanitizeConfig {
   ops: Vec<SanitizeOpConfig>,

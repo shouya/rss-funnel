@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use jsonpath_lib::{Compiled as CompiledJsonPath, JsonPathError};
 use perfect_derive::perfect_derive;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -18,9 +17,7 @@ use crate::util;
 
 const DEFAULT_CACHE_TTL_SECS: u64 = 5 * 60;
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct JsonToFeedConfig {
   /// Optional explicit URL to fetch JSON from. Falls back to the endpoint source URL.
   #[serde(default)]
@@ -38,9 +35,7 @@ pub struct JsonToFeedConfig {
   pub client: Option<ClientConfig>,
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(default)]
 #[perfect_derive(Default)]
 pub struct FieldMap<T> {
@@ -74,9 +69,7 @@ pub type ConfigFieldMap = FieldMap<String>;
 type ParsedFieldMap = FieldMap<ParsedField>;
 type FieldValues<'a> = FieldMap<FieldValue<'a>>;
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(default)]
 #[perfect_derive(Default)]
 pub struct FeedMetaMap<T> {

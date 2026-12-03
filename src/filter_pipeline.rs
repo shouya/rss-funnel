@@ -1,5 +1,4 @@
 use anyhow::Context;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
@@ -12,7 +11,7 @@ use crate::{
 };
 
 #[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash,
+  Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash,
 )]
 #[serde(transparent)]
 pub struct FilterPipelineConfig {

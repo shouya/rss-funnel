@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -74,17 +73,13 @@ impl TestConfig {
   }
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RootConfig {
   pub auth: Option<AuthConfig>,
   pub endpoints: Vec<EndpointConfig>,
 }
 
-#[derive(
-  JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuthConfig {
   pub username: String,
   #[serde(skip_serializing)]

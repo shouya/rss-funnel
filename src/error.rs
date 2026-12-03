@@ -65,10 +65,6 @@ pub struct DynamicSourceUnspecified;
 )]
 pub struct BaseUrlNotInferred;
 
-#[derive(Debug, thiserror::Error)]
-#[error("Endpoint not found: {0}")]
-pub struct EndpointNotFound(pub String);
-
 pub fn into_http(e: anyhow::Error) -> (StatusCode, String) {
   for cause in e.chain() {
     if cause.downcast_ref::<SourceTemplateValidation>().is_some()

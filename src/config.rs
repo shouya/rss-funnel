@@ -1,4 +1,3 @@
-// #[cfg(feature = "inspector-ui")]
 // pub use crate::cli::RootConfig;
 // pub use crate::client::ClientConfig;
 // pub use crate::filter::FilterConfig;
