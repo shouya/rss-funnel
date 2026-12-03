@@ -17,7 +17,7 @@
         fenixPkgs = fenix.packages.${system};
         toolchain = fenixPkgs.fromToolchainFile {
           file = ./rust-toolchain.toml;
-          sha256 = "sha256-sqSWJDUxc+zaz1nBWMAJKTAGBuGWP25GCftIOlCEAtA=";
+          sha256 = "sha256-W3A3rtdDaQW5yOvFr5JVTfngRUCKKUqPCPIW/3aH0nM=";
         };
         craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
         src = lib.fileset.toSource {
@@ -29,7 +29,7 @@
           ];
         };
 
-        pnpmPkg = pkgs.pnpm_9;
+        pnpmPkg = pkgs.pnpm_12;
         inspector-ui = stdenv.mkDerivation (final: {
           pname = "rss-funnel-inspector-ui";
           version = "0.0.0";
@@ -41,18 +41,19 @@
               ./inspector/pnpm-lock.yaml
             ];
           };
-          nativeBuildInputs = [ pkgs.nodejs pnpmPkg.configHook ];
-          pnpmDeps = pnpmPkg.fetchDeps {
+          nativeBuildInputs = [
+            pkgs.nodejs
+            pnpmPkg
+            pkgs.pnpmConfigHook
+            pkgs.pnpmBuildHook
+          ];
+          pnpmDeps = pkgs.fetchPnpmDeps {
             inherit (final) pname version src;
-            fetcherVersion = 2;
-            hash = "sha256-puyd8AbeMBsTw/Ua5yQMATI0bwum4hnK5advXI2Y10k=";
+            pnpm = pnpmPkg;
+            fetcherVersion = 5;
+            hash = "sha256-Y+0yOHmCgbIvJqFkBAdo4nQfCKpC6dXPTXnxqJgZljw=";
           };
 
-          buildPhase = ''
-            runHook preBuild
-            pnpm build
-            runHook postBuild
-          '';
           installPhase = ''
             runHook preInstall
             mkdir -p $out/lib
@@ -84,6 +85,8 @@
 
         devShells.default = craneLib.devShell {
           checks = self.checks.${system};
+          RUST_SRC_PATH = "${fenixPkgs.complete.rust-src}/lib/rustlib/src/rust/library";
+
           packages = [
             fenixPkgs.rust-analyzer
             pnpmPkg
