@@ -185,6 +185,7 @@ impl JsFilter {
 #[async_trait::async_trait]
 impl FeedFilter for JsFilter {
   async fn run(&self, ctx: &mut FilterContext, mut feed: Feed) -> Result<Feed> {
+    self.runtime.set_http_client(ctx.client()).await?;
     self.modify_feed(&mut feed).await?;
     self.modify_posts(&mut feed).await?;
 

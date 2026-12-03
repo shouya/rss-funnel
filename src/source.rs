@@ -1,13 +1,18 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+  borrow::Cow,
+  collections::{BTreeMap, HashMap},
+  time::Duration,
+};
 
 use either::Either;
+use mime::Mime;
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-  client::Client,
+  client::{Client, Response},
   error::{
     DynamicSourceUnspecified, MissingSourceTemplatePlaceholder, Result,
     SourceTemplateValidation,
@@ -74,10 +79,7 @@ pub struct Placeholder {
 }
 
 impl Templated {
-  fn to_regular_source(
-    &self,
-    params: &HashMap<String, String>,
-  ) -> Result<Source> {
+  fn fill(&self, params: &HashMap<String, String>) -> Result<Url> {
     let mut url = self.template.clone();
 
     for (name, placeholder) in &self.placeholders {
@@ -106,7 +108,7 @@ impl Templated {
       url = url.replace(&format!("${{{name}}}"), &encoded_value);
     }
 
-    SourceConfig::Simple(url).try_into()
+    Ok(Url::parse(&url)?)
   }
 
   // https://foo.bar/${name}/baz -> https://foo.bar
@@ -140,29 +142,32 @@ impl Templated {
   }
 }
 
-#[derive(
-  JsonSchema,
-  Serialize,
-  Deserialize,
-  Clone,
-  Debug,
-  PartialEq,
-  Eq,
-  Hash,
-  thiserror::Error,
-)]
 // borrowing thiserror::Error's convenient macro to impl Display
+#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum Source {
+  #[error("{0}")]
+  Remote(RemoteSource),
+  #[error("{0}")]
+  Relative(String),
+  #[error("{0:?}")]
+  FromScratch(FromScratch),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("{location}")]
+pub struct RemoteSource {
+  location: Location,
+  assume_content_type: Option<Mime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum Location {
   #[error("dynamic")]
   Dynamic,
   #[error("{0}")]
-  AbsoluteUrl(Url),
-  #[error("{0}")]
-  RelativeUrl(String),
+  Url(Url),
   #[error("{0:?}")]
   Templated(Templated),
-  #[error("{0:?}")]
-  FromScratch(FromScratch),
 }
 
 #[derive(
@@ -179,9 +184,12 @@ pub struct FromScratch {
   pub description: Option<String>,
 }
 
-impl From<Url> for Source {
-  fn from(url: Url) -> Self {
-    Source::AbsoluteUrl(url)
+impl From<Location> for Source {
+  fn from(location: Location) -> Self {
+    Source::Remote(RemoteSource {
+      location,
+      assume_content_type: None,
+    })
   }
 }
 
@@ -199,18 +207,18 @@ impl TryFrom<SourceConfig> for Source {
   fn try_from(config: SourceConfig) -> Result<Self, Self::Error> {
     match config {
       SourceConfig::Simple(url) if url.starts_with('/') => {
-        Ok(Source::RelativeUrl(url))
+        Ok(Source::Relative(url))
       }
       SourceConfig::Simple(url) => {
         let url = Url::parse(&url)?;
-        Ok(Source::AbsoluteUrl(url))
+        Ok(Location::Url(url).into())
       }
       SourceConfig::FromScratch(config) => Ok(Source::FromScratch(config)),
       SourceConfig::Templated(config) => {
         validate_placeholders(&config)?;
-        Ok(Source::Templated(config))
+        Ok(Location::Templated(config).into())
       }
-      SourceConfig::Dynamic => Ok(Source::Dynamic),
+      SourceConfig::Dynamic => Ok(Location::Dynamic.into()),
     }
   }
 }
@@ -257,43 +265,122 @@ fn validate_placeholders(config: &Templated) -> Result<()> {
   Ok(())
 }
 
+const DEFAULT_FEED_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const ACCEPTED_CONTENT_TYPES: &str = "application/xml, text/xml, \
+  application/rss+xml, application/atom+xml, text/html, */*";
+
 impl Source {
+  // Has no effect on a source that is not fetched from a URL.
+  pub fn assume_content_type(mut self, content_type: Option<Mime>) -> Self {
+    if let Source::Remote(remote) = &mut self {
+      remote.assume_content_type = content_type;
+    }
+    self
+  }
+
   pub async fn fetch_feed(
     &self,
     context: &FilterContext,
-    client: Option<&Client>,
+    client: &Client,
   ) -> Result<Feed> {
-    let client = client.ok_or_else(|| anyhow::anyhow!("client not set"));
-
     match self {
-      Source::Dynamic => {
-        let url = context.source().ok_or(DynamicSourceUnspecified)?;
-        client?.fetch_feed(url).await
-      }
-      Source::AbsoluteUrl(url) => client?.fetch_feed(url).await,
-      Source::RelativeUrl(path) => {
+      Source::Remote(remote) => remote.fetch_feed(context, client).await,
+      Source::Relative(path) => {
         let url = context.base_expected()?.join(path)?;
-        client?.fetch_feed(&url).await
+        fetch_remote_feed(client, &url, None).await
       }
       Source::FromScratch(config) => Ok(Feed::from(config)),
-      Source::Templated(template) => {
-        let source = template.to_regular_source(context.extra_queries())?;
-        Box::pin(source.fetch_feed(context, client.ok())).await
-      }
     }
   }
 
   pub fn full_url(&self, ctx: &FilterContext) -> Option<Url> {
     match self {
-      Source::Dynamic => ctx.source().cloned(),
-      Source::AbsoluteUrl(url) => Some(url.clone()),
-      Source::RelativeUrl(path) => ctx
+      Source::Remote(remote) => match &remote.location {
+        Location::Dynamic => ctx.source().cloned(),
+        Location::Url(url) => Some(url.clone()),
+        Location::Templated(_) => None,
+      },
+      Source::Relative(path) => ctx
         .base_expected()
         .ok()
         .map(|base| base.join(path).expect("failed to join base and path")),
       Source::FromScratch(_) => None,
-      Source::Templated(_) => None,
     }
+  }
+}
+
+impl RemoteSource {
+  pub fn location(&self) -> &Location {
+    &self.location
+  }
+
+  async fn fetch_feed(
+    &self,
+    context: &FilterContext,
+    client: &Client,
+  ) -> Result<Feed> {
+    let url = self.location.resolve(context)?;
+    let assume_content_type = self.assume_content_type.as_ref();
+    fetch_remote_feed(client, &url, assume_content_type).await
+  }
+}
+
+impl Location {
+  pub fn resolve<'a>(
+    &'a self,
+    context: &'a FilterContext,
+  ) -> Result<Cow<'a, Url>> {
+    match self {
+      Location::Dynamic => {
+        let url = context.source().ok_or(DynamicSourceUnspecified)?;
+        Ok(Cow::Borrowed(url))
+      }
+      Location::Url(url) => Ok(Cow::Borrowed(url)),
+      Location::Templated(template) => {
+        let url = template.fill(context.extra_queries())?;
+        Ok(Cow::Owned(url))
+      }
+    }
+  }
+}
+
+async fn fetch_remote_feed(
+  client: &Client,
+  url: &Url,
+  assume_content_type: Option<&Mime>,
+) -> Result<Feed> {
+  let mut req = reqwest::Request::new(reqwest::Method::GET, url.clone());
+  let accept =
+    reqwest::header::HeaderValue::from_static(ACCEPTED_CONTENT_TYPES);
+  req.headers_mut().insert(reqwest::header::ACCEPT, accept);
+
+  let resp = client
+    .cached_request(req, DEFAULT_FEED_CACHE_TTL)
+    .await?
+    .error_for_status()?;
+  let reported = resp.content_type();
+  let content_type = assume_content_type.or(reported.as_ref());
+  parse_feed(&resp, content_type, url)
+}
+
+fn parse_feed(
+  resp: &Response,
+  content_type: Option<&Mime>,
+  url: &Url,
+) -> Result<Feed> {
+  let Some(content_type) = content_type else {
+    return Feed::from_xml_content(resp.body());
+  };
+
+  match content_type.essence_str() {
+    "text/html" => {
+      let text = resp.text_as(Some(content_type));
+      Feed::from_html_content(&text, url)
+    }
+    "application/rss+xml" => Feed::from_rss_content(resp.body()),
+    "application/atom+xml" => Feed::from_atom_content(resp.body()),
+    "application/xml" | "text/xml" => Feed::from_xml_content(resp.body()),
+    format => anyhow::bail!("unsupported feed format: {format}"),
   }
 }
 
@@ -327,6 +414,28 @@ mod test {
   use super::*;
 
   #[tokio::test]
+  async fn assume_content_type_overrides_only_its_own_read() {
+    let url = "fixture:///minimal_rss_20.xml?content_type=text/plain";
+    let config = SourceConfig::Simple(url.to_string());
+    let plain = Source::try_from(config).unwrap();
+    let assumed = plain
+      .clone()
+      .assume_content_type(Some("application/rss+xml".parse().unwrap()));
+    let ctx = FilterContext::for_test();
+    let client = ctx.feed_client();
+
+    let feed = assumed.fetch_feed(&ctx, &client).await.unwrap();
+    assert_eq!(feed.format(), FeedFormat::Rss);
+
+    let err = plain.fetch_feed(&ctx, &client).await.unwrap_err();
+    assert!(
+      err
+        .to_string()
+        .contains("unsupported feed format: text/plain")
+    );
+  }
+
+  #[tokio::test]
   async fn test_fetch_feed_from_scratch_rss() {
     const YAML_CONFIG: &str = r#"
 format: rss
@@ -337,8 +446,8 @@ description: "A test feed"
 
     let config: SourceConfig = serde_yaml::from_str(YAML_CONFIG).unwrap();
     let source = Source::try_from(config).unwrap();
-    let ctx = FilterContext::new();
-    let feed: Feed = source.fetch_feed(&ctx, None).await.unwrap();
+    let ctx = FilterContext::for_test();
+    let feed: Feed = source.fetch_feed(&ctx, &ctx.feed_client()).await.unwrap();
     assert_eq!(feed.title(), "Test Feed");
     assert_eq!(feed.format(), FeedFormat::Rss);
   }
@@ -354,8 +463,8 @@ description: "A test feed"
 
     let config: SourceConfig = serde_yaml::from_str(YAML_CONFIG).unwrap();
     let source = Source::try_from(config).unwrap();
-    let ctx = FilterContext::new();
-    let feed: Feed = source.fetch_feed(&ctx, None).await.unwrap();
+    let ctx = FilterContext::for_test();
+    let feed: Feed = source.fetch_feed(&ctx, &ctx.feed_client()).await.unwrap();
     assert_eq!(feed.title(), "Test Feed");
     assert_eq!(feed.format(), FeedFormat::Atom);
   }

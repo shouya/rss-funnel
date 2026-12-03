@@ -9,11 +9,11 @@ use url::Url;
 
 use anyhow::Context;
 
-use crate::client::{Client, ClientConfig};
-use crate::error::{DynamicSourceUnspecified, Result};
+use crate::client::ClientConfig;
+use crate::error::Result;
 use crate::feed::{Feed, FeedFormat, Post};
 use crate::filter::{FeedFilter, FeedFilterConfig, FilterContext};
-use crate::source::Source;
+use crate::source::Location;
 use crate::util;
 
 const DEFAULT_CACHE_TTL_SECS: u64 = 5 * 60;
@@ -90,11 +90,11 @@ type ParsedFeedMetaMap = FeedMetaMap<ParsedField>;
 type FeedMetaValues<'a> = FeedMetaMap<FieldValue<'a>>;
 
 pub struct JsonToFeedFilter {
-  source: Source,
+  source: Location,
   items_path: CompiledJsonPath,
   item_map: ParsedFieldMap,
   feed_meta_map: ParsedFeedMetaMap,
-  client: Client,
+  client: Option<ClientConfig>,
 }
 
 #[async_trait::async_trait]
@@ -111,12 +111,12 @@ impl FeedFilterConfig for JsonToFeedConfig {
     } = self;
 
     let source = match url.map(|u| Url::parse(&u)).transpose()? {
-      Some(url) => Source::AbsoluteUrl(url),
-      None => Source::Dynamic,
+      Some(url) => Location::Url(url),
+      None => Location::Dynamic,
     };
-    let client_cfg = client.unwrap_or_default();
-    let client =
-      client_cfg.build(Duration::from_secs(DEFAULT_CACHE_TTL_SECS))?;
+    if let Some(client) = &client {
+      client.validate()?;
+    }
 
     let items_path =
       CompiledJsonPath::compile(&items).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -136,8 +136,16 @@ impl FeedFilterConfig for JsonToFeedConfig {
 #[async_trait::async_trait]
 impl FeedFilter for JsonToFeedFilter {
   async fn run(&self, ctx: &mut FilterContext, mut feed: Feed) -> Result<Feed> {
-    let url = self.source.full_url(ctx).ok_or(DynamicSourceUnspecified)?;
-    let response = self.client.get(&url).await?.error_for_status()?;
+    let url = self.source.resolve(ctx)?;
+    let client = match &self.client {
+      Some(config) => ctx.custom_client(config)?,
+      None => ctx.client(),
+    };
+    let default_ttl = Duration::from_secs(DEFAULT_CACHE_TTL_SECS);
+    let response = client
+      .cached_get(&url, default_ttl)
+      .await?
+      .error_for_status()?;
     let body = response.text()?;
     let root: Value = serde_json::from_str(&body)?;
 
@@ -550,7 +558,7 @@ map:
       description: Some("placeholder".into()),
     });
 
-    let mut ctx = FilterContext::new();
+    let mut ctx = FilterContext::for_test();
     let feed = filter.run(&mut ctx, feed).await.unwrap();
 
     let channel: rss::Channel = feed.try_into().unwrap();

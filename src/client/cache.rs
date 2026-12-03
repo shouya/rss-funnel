@@ -104,37 +104,24 @@ impl Response {
     self.inner.headers.get(name).and_then(|v| v.to_str().ok())
   }
 
-  pub fn text_with_charset(&self, default_encoding: &str) -> Result<String> {
-    let content_type = self.content_type();
-    let encoding_name = content_type
-      .as_ref()
-      .and_then(|mime| {
-        mime.get_param("charset").map(|charset| charset.as_str())
+  pub fn text(&self) -> Result<String> {
+    Ok(self.text_as(self.content_type().as_ref()))
+  }
+
+  pub fn text_as(&self, content_type: Option<&Mime>) -> String {
+    let encoding = content_type
+      .and_then(|mime| mime.get_param("charset"))
+      .and_then(|charset| {
+        encoding_rs::Encoding::for_label(charset.as_str().as_bytes())
       })
-      .unwrap_or(default_encoding);
-    let encoding = encoding_rs::Encoding::for_label(encoding_name.as_bytes())
       .unwrap_or(encoding_rs::UTF_8);
 
     let (text, _, _) = encoding.decode(self.body());
-    Ok(text.into_owned())
-  }
-
-  pub fn text(&self) -> Result<String> {
-    self.text_with_charset("utf-8")
+    text.into_owned()
   }
 
   pub fn content_type(&self) -> Option<Mime> {
     self.header("content-type").and_then(|v| v.parse().ok())
-  }
-
-  // can only be called the first time the response is constructed
-  pub(super) fn set_content_type(&mut self, content_type: &str) {
-    let inner = Arc::get_mut(&mut self.inner).expect("response is shared");
-
-    inner.headers.insert(
-      "content-type",
-      content_type.parse().expect("invalid content_type"),
-    );
   }
 
   #[allow(dead_code)]

@@ -24,7 +24,7 @@ use crate::{
   util::{self, relative_path},
 };
 
-pub use endpoint::{EndpointConfig, EndpointParam};
+pub use endpoint::{EndpointConfig, EndpointEnv, EndpointParam};
 
 use self::{feed_service::FeedService, watcher::Watcher};
 

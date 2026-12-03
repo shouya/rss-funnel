@@ -149,7 +149,7 @@ mod cache {
 
   struct Timed<T> {
     value: T,
-    created: Instant,
+    expires_at: Instant,
   }
 
   pub struct TimedLruCache<K: Hash + Eq, V: Clone> {
@@ -163,7 +163,7 @@ mod cache {
     pub fn new(max_entries: usize, timeout: Duration) -> Self {
       let max_entries = max_entries.try_into().unwrap_or(NonZeroUsize::MIN);
       Self {
-        map: RwLock::new(LruCache::new(max_entries)),
+        map: RwLock::new(LruCache::sparse(max_entries)),
         timeout,
         misses: AtomicUsize::new(0),
         hits: AtomicUsize::new(0),
@@ -177,7 +177,7 @@ mod cache {
         return None;
       };
 
-      if entry.created.elapsed() > self.timeout {
+      if Instant::now() >= entry.expires_at {
         self.misses.fetch_add(1, Ordering::Relaxed);
         map.pop(key);
         return None;
@@ -188,9 +188,18 @@ mod cache {
     }
 
     pub fn insert(&self, key: K, value: V) -> Option<()> {
+      self.insert_with_ttl(key, value, self.timeout)
+    }
+
+    pub fn insert_with_ttl(
+      &self,
+      key: K,
+      value: V,
+      ttl: Duration,
+    ) -> Option<()> {
       let timed = Timed {
         value,
-        created: Instant::now(),
+        expires_at: Instant::now() + ttl,
       };
       self.map.write().ok()?.push(key, timed);
       Some(())

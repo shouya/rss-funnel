@@ -3,6 +3,9 @@ use std::collections::HashMap;
 use rquickjs::{Ctx, Exception, JsLifetime, class::Trace, function::Opt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use url::Url;
+
+use crate::client::Client;
 
 use super::AsJson;
 
@@ -97,27 +100,36 @@ impl Response {
   }
 }
 
+#[derive(JsLifetime)]
+pub(super) struct HttpClient(pub Client);
+
 pub(super) async fn fetch(
   ctx: Ctx<'_>,
   url: String,
   params: Opt<AsJson<RequestParams>>,
 ) -> Result<Response, rquickjs::Error> {
   let params = params.into_inner().map(|x| x.0).unwrap_or_default();
-  let client = crate::client::http_client_builder()
-    .build()
+  let Some(client) = ctx.userdata::<HttpClient>().map(|c| c.0.clone()) else {
+    return Err(Exception::throw_message(&ctx, "fetch has no HTTP client"));
+  };
+  let url = Url::parse(&url)
     .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
-  let mut builder = client.request(params.method.into(), url);
+  let mut req = reqwest::Request::new(params.method.into(), url);
 
   for (k, v) in params.headers {
-    builder = builder.header(k, v);
+    let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
+      .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
+    let value = reqwest::header::HeaderValue::from_str(&v)
+      .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
+    req.headers_mut().append(name, value);
   }
 
   if let Some(body) = params.body {
-    builder = builder.body(body);
+    *req.body_mut() = Some(reqwest::Body::from(body));
   }
 
-  let resp = builder
-    .send()
+  let resp = client
+    .request(req)
     .await
     .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
   let status = resp.status().as_u16();
@@ -129,7 +141,6 @@ pub(super) async fn fetch(
 
   let body = resp
     .text()
-    .await
     .map_err(|e| Exception::throw_message(&ctx, &e.to_string()))?;
 
   Ok(Response {

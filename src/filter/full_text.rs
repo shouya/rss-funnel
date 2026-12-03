@@ -16,6 +16,7 @@ use super::html::{KeepElement, KeepElementConfig};
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 
 const DEFAULT_PARALLELISM: usize = 20;
+const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 
 #[derive(
   JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash,
@@ -36,7 +37,7 @@ pub struct FullTextConfig {
 }
 
 pub struct FullTextFilter {
-  client: Client,
+  client: Option<client::ClientConfig>,
   parallelism: usize,
   append_mode: bool,
   keep_element: Option<KeepElement>,
@@ -49,10 +50,9 @@ impl FeedFilterConfig for FullTextConfig {
   type Filter = FullTextFilter;
 
   async fn build(self) -> Result<Self::Filter> {
-    // default cache ttl is 12 hours
-    let default_cache_ttl = Duration::from_secs(12 * 60 * 60);
-    let conf_client = self.client.unwrap_or_default();
-    let client = conf_client.build(default_cache_ttl)?;
+    if let Some(client) = &self.client {
+      client.validate()?;
+    }
     let parallelism = self.parallelism.unwrap_or(DEFAULT_PARALLELISM);
     let append_mode = self.append_mode.unwrap_or(false);
     let simplify = self.simplify.unwrap_or(false);
@@ -63,7 +63,7 @@ impl FeedFilterConfig for FullTextConfig {
     };
 
     Ok(FullTextFilter {
-      client,
+      client: self.client,
       parallelism,
       append_mode,
       keep_element,
@@ -74,9 +74,9 @@ impl FeedFilterConfig for FullTextConfig {
 }
 
 impl FullTextFilter {
-  async fn fetch_html(&self, url: &str) -> Result<String> {
+  async fn fetch_html(&self, client: &Client, url: &str) -> Result<String> {
     let url = Url::parse(url)?;
-    let resp = self.client.get(&url).await?;
+    let resp = client.cached_get(&url, DEFAULT_CACHE_TTL).await?;
     let content_type = resp.content_type().unwrap_or(mime::TEXT_HTML);
 
     if content_type.essence_str() != "text/html" {
@@ -89,9 +89,13 @@ impl FullTextFilter {
     Ok(text)
   }
 
-  async fn try_fetch_full_post(&self, post: &mut Post) -> Result<()> {
+  async fn try_fetch_full_post(
+    &self,
+    client: &Client,
+    post: &mut Post,
+  ) -> Result<()> {
     let link = post.link_or_err()?.to_owned();
-    let text = self.fetch_html(&link).await?;
+    let text = self.fetch_html(client, &link).await?;
 
     // Optimization: the strip_post_content can be CPU intensive. Spawn the blocking
     // task on a different CPU to improve parallelism.
@@ -122,11 +126,15 @@ impl FullTextFilter {
     Ok(())
   }
 
-  async fn fetch_full_post(&self, mut post: Post) -> Result<Post> {
+  async fn fetch_full_post(
+    &self,
+    client: &Client,
+    mut post: Post,
+  ) -> Result<Post> {
     // if anything went wrong when fetching the full text, we simply
     // append the error message to the body instead of failing
     // completely.
-    match self.try_fetch_full_post(&mut post).await {
+    match self.try_fetch_full_post(client, &mut post).await {
       Ok(()) => Ok(post),
       Err(e) => {
         let message = format!("\n<br>\n<br>\nerror fetching full text: {e}");
@@ -138,9 +146,13 @@ impl FullTextFilter {
     }
   }
 
-  async fn fetch_all_posts(&self, posts: Vec<Post>) -> Result<Vec<Post>> {
+  async fn fetch_all_posts(
+    &self,
+    client: &Client,
+    posts: Vec<Post>,
+  ) -> Result<Vec<Post>> {
     stream::iter(posts)
-      .map(|post| self.fetch_full_post(post))
+      .map(|post| self.fetch_full_post(client, post))
       .buffered(self.parallelism)
       .collect::<Vec<_>>()
       .await
@@ -153,11 +165,15 @@ impl FullTextFilter {
 impl FeedFilter for FullTextFilter {
   async fn run(
     &self,
-    _ctx: &mut FilterContext,
+    ctx: &mut FilterContext,
     mut feed: Feed,
   ) -> Result<Feed> {
+    let client = match &self.client {
+      Some(config) => ctx.custom_client(config)?,
+      None => ctx.client(),
+    };
     let posts = feed.take_posts();
-    let posts = self.fetch_all_posts(posts).await?;
+    let posts = self.fetch_all_posts(&client, posts).await?;
     feed.set_posts(posts);
     Ok(feed)
   }

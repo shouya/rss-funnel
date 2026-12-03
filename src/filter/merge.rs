@@ -1,10 +1,8 @@
-use std::time::Duration;
-
 use futures::{StreamExt, stream};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, ClientConfig};
+use crate::client::ClientConfig;
 use crate::error::Result;
 use crate::feed::{Feed, NormalizedPost};
 use crate::filter_pipeline::{FilterPipeline, FilterPipelineConfig};
@@ -81,16 +79,21 @@ impl FeedFilterConfig for MergeConfig {
       source,
       parallelism,
     } = self.into();
-    let client = client
-      .unwrap_or_default()
-      .build(Duration::from_secs(15 * 60))?;
+    let assume_content_type = client
+      .as_ref()
+      .map(ClientConfig::deprecated_assume_content_type)
+      .transpose()?
+      .flatten();
+    if let Some(client) = &client {
+      client.validate()?;
+    }
     let filter_pipeline =
       FilterPipeline::from_config(filters.clone().unwrap_or_default()).await?;
-    let sources = source
-      .into_vec()
-      .into_iter()
-      .map(std::convert::TryInto::try_into)
-      .collect::<Result<_, _>>()?;
+    let mut sources = Vec::new();
+    for config in source.into_vec() {
+      let source = Source::try_from(config)?;
+      sources.push(source.assume_content_type(assume_content_type.clone()));
+    }
     let parallelism = parallelism.unwrap_or(20);
 
     Ok(Merge {
@@ -103,7 +106,7 @@ impl FeedFilterConfig for MergeConfig {
 }
 
 pub struct Merge {
-  client: Client,
+  client: Option<ClientConfig>,
   parallelism: usize,
   sources: Vec<Source>,
   filter_pipeline: FilterPipeline,
@@ -114,11 +117,15 @@ impl Merge {
     &self,
     ctx: &FilterContext,
   ) -> Result<(Vec<Feed>, Vec<(Source, anyhow::Error)>)> {
+    let client = match &self.client {
+      Some(config) => ctx.custom_client(config)?,
+      None => ctx.client(),
+    };
     let iter = stream::iter(self.sources.clone())
       .map(|source: Source| {
-        let client = &self.client;
+        let client = &client;
         async move {
-          let fetch_res = source.fetch_feed(ctx, Some(client)).await;
+          let fetch_res = source.fetch_feed(ctx, client).await;
           (source, fetch_res)
         }
       })

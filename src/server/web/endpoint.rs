@@ -6,9 +6,8 @@ use url::Url;
 
 use crate::{
   feed::{Feed, NormalizedPost, Post},
-  filter::FilterContext,
   server::{EndpointParam, endpoint::EndpointService, web::sprite},
-  source::{FromScratch, Source},
+  source::{FromScratch, Location, Source},
   util::relative_path,
 };
 
@@ -109,7 +108,19 @@ fn source_control_fragment(
   param: &EndpointParam,
 ) -> Markup {
   match source {
-    Source::Dynamic => html! {
+    Source::Remote(remote) => location_fragment(path, remote.location(), param),
+    Source::Relative(url) => html! {div title="Source" .source { (url) }},
+    Source::FromScratch(scratch) => from_scratch_fragment(scratch),
+  }
+}
+
+fn location_fragment(
+  path: &str,
+  location: &Location,
+  param: &EndpointParam,
+) -> Markup {
+  match location {
+    Location::Dynamic => html! {
       @let endpoint_path = relative_path(&format!("_/endpoint/{path}"));
       input
         .hx-included.grow
@@ -126,15 +137,13 @@ fn source_control_fragment(
         hx-select="main"
       {}
     },
-    Source::AbsoluteUrl(url) => html! {div title="Source" .source { (url) }},
-    Source::RelativeUrl(url) => html! {div title="Source" .source { (url) }},
-    Source::Templated(templated) => html! {
+    Location::Url(url) => html! {div title="Source" .source { (url) }},
+    Location::Templated(templated) => html! {
       div .source-template-container {
         @let queries = param.extra_queries();
         (source_template_fragment(templated, path, queries));
       }
     },
-    Source::FromScratch(scratch) => from_scratch_fragment(scratch),
   }
 }
 
@@ -292,7 +301,7 @@ async fn fetch_and_render_feed(
   endpoint: EndpointService,
   params: EndpointParam,
 ) -> Markup {
-  let mut context = FilterContext::from_param(&params);
+  let mut context = endpoint.filter_context(&params);
   context.enable_logging();
 
   html! {

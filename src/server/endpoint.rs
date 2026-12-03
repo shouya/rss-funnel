@@ -3,7 +3,6 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context;
 use axum::RequestExt;
@@ -18,7 +17,7 @@ use tokio::sync::Mutex;
 use tower::Service;
 use url::Url;
 
-use crate::client::{Client, ClientConfig};
+use crate::client::{Client, ClientConfig, EndpointClients};
 use crate::error::{InEndpoint, InSource, Result, into_http};
 use crate::feed::Feed;
 use crate::filter::{FilterContext, FilterSkip};
@@ -100,10 +99,46 @@ pub struct EndpointService {
   path: Arc<str>,
   // used for detecting changes in the config for partial update
   config: EndpointServiceConfig,
+  env: EndpointEnv,
   source: Source,
   on_the_fly_filter: Option<Arc<Mutex<OnTheFlyFilter>>>,
   filter_pipeline: Arc<FilterPipeline>,
-  client: Arc<Client>,
+}
+
+#[derive(Clone)]
+pub struct EndpointEnv {
+  inner: Arc<EndpointEnvInner>,
+}
+
+struct EndpointEnvInner {
+  clients: EndpointClients,
+}
+
+impl EndpointEnv {
+  pub fn new(client_config: Option<&ClientConfig>) -> Result<Self> {
+    let feed_config = client_config.cloned().unwrap_or_default();
+    let clients = EndpointClients::new(feed_config)?;
+    Ok(Self {
+      inner: Arc::new(EndpointEnvInner { clients }),
+    })
+  }
+
+  pub fn feed_client(&self) -> Client {
+    self.inner.clients.feed_client()
+  }
+
+  pub fn client(&self) -> Client {
+    self.inner.clients.client()
+  }
+
+  pub fn custom_client(&self, config: &ClientConfig) -> Result<Client> {
+    self.inner.clients.custom_client(config)
+  }
+
+  #[cfg(test)]
+  pub fn for_test() -> Self {
+    Self::new(None).unwrap()
+  }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -248,13 +283,6 @@ impl Service<Request> for EndpointService {
 }
 
 impl EndpointService {
-  /// Used in tests for replacing the client with a mock
-  #[cfg(test)]
-  pub fn with_client(mut self, client: Client) -> Self {
-    self.client = Arc::new(client);
-    self
-  }
-
   pub fn source(&self) -> &Source {
     &self.source
   }
@@ -281,11 +309,10 @@ impl EndpointService {
     path: Arc<str>,
   ) -> Result<Self> {
     let cloned_config = config.clone();
+    let env = EndpointEnv::new(config.client.as_ref())?;
     let filter_pipeline = FilterPipeline::from_config(config.filters).await?;
 
-    let default_cache_ttl = Duration::from_secs(15 * 60);
-    let client = config.client.unwrap_or_default().build(default_cache_ttl)?;
-    let source = config.source.try_into()?;
+    let source = build_source(config.source, config.client.as_ref())?;
     let on_the_fly_filter = if config.on_the_fly_filters {
       Some(Default::default())
     } else {
@@ -295,10 +322,10 @@ impl EndpointService {
     Ok(Self {
       path,
       config: cloned_config,
+      env,
       source,
       on_the_fly_filter,
       filter_pipeline: Arc::new(filter_pipeline),
-      client: Arc::new(client),
     })
   }
 
@@ -308,9 +335,10 @@ impl EndpointService {
     param: EndpointParam,
   ) -> Result<Feed> {
     use anyhow::Context;
+    let feed_client = context.feed_client();
     let feed = self
       .source
-      .fetch_feed(context, Some(&self.client))
+      .fetch_feed(context, &feed_client)
       .await
       .context(InSource(self.source))?;
     let mut feed = self.filter_pipeline.run(context, feed).await?;
@@ -335,8 +363,12 @@ impl EndpointService {
     Ok(feed)
   }
 
+  pub fn filter_context(&self, param: &EndpointParam) -> FilterContext {
+    FilterContext::new(self.env.clone(), param)
+  }
+
   pub async fn run(self, param: EndpointParam) -> Result<Feed> {
-    let mut context = FilterContext::from_param(&param);
+    let mut context = self.filter_context(&param);
     let feed = self.run_with_context(&mut context, param).await?;
     Ok(feed)
   }
@@ -348,15 +380,13 @@ impl EndpointService {
   pub async fn update(mut self, config: EndpointServiceConfig) -> Result<Self> {
     let cloned_config = config.clone();
     if self.config.client != config.client {
-      let default_cache_ttl = Duration::from_secs(15 * 60);
-      let client =
-        config.client.unwrap_or_default().build(default_cache_ttl)?;
-      self.client = Arc::new(client);
+      self.env = EndpointEnv::new(config.client.as_ref())?;
     }
 
-    if self.config.source != config.source {
-      let source = config.source.try_into()?;
-      self.source = source;
+    let source_changed = self.config.source != config.source
+      || self.config.client != config.client;
+    if source_changed {
+      self.source = build_source(config.source, config.client.as_ref())?;
     }
 
     if self.config.filters != config.filters {
@@ -367,4 +397,16 @@ impl EndpointService {
 
     Ok(self)
   }
+}
+
+fn build_source(
+  config: SourceConfig,
+  client: Option<&ClientConfig>,
+) -> Result<Source> {
+  let assume_content_type = client
+    .map(ClientConfig::deprecated_assume_content_type)
+    .transpose()?
+    .flatten();
+  let source = Source::try_from(config)?;
+  Ok(source.assume_content_type(assume_content_type))
 }

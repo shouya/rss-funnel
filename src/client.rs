@@ -1,15 +1,26 @@
 mod cache;
 
-use std::time::Duration;
+use std::{
+  num::NonZeroUsize,
+  sync::{Arc, Mutex, OnceLock, PoisonError},
+  time::Duration,
+};
 
+use lru::LruCache;
+use mime::Mime;
 use reqwest::header::HeaderMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use url::Url;
 
-use crate::{error::Result, feed::Feed};
+use crate::error::Result;
 
-use self::cache::{Response, ResponseCache};
+pub use self::cache::Response;
+use self::cache::ResponseCache;
+
+const RESPONSE_CACHE_SIZE: usize = 200;
+const CUSTOM_CLIENT_CACHE_CAP: usize = 8;
 
 pub fn http_client_builder() -> reqwest::ClientBuilder {
   reqwest::Client::builder().tls_certs_only(bundled_root_certs())
@@ -51,7 +62,7 @@ pub struct ClientConfig {
   /// Ignore tls error
   #[serde(default)]
   pub accept_invalid_certs: bool,
-  /// The maximum number of cached responses
+  /// Deprecated: has no effect, and will be removed in a future version.
   #[serde(default)]
   pub cache_size: Option<usize>,
   /// The maximum time a response is kept in the cache (Format: "4s",
@@ -65,8 +76,8 @@ pub struct ClientConfig {
   #[serde(deserialize_with = "duration_str::deserialize_duration")]
   #[schemars(with = "String")]
   pub timeout: Option<Duration>,
-  /// Sometimes the feed doesn't report a correct content type, so we
-  /// need to override it.
+  /// Deprecated: applies only to the feed sources fetched with this
+  /// client, and will be removed in a future version.
   #[serde(default)]
   pub assume_content_type: Option<String>,
   /// The proxy to use for requests
@@ -76,13 +87,6 @@ pub struct ClientConfig {
 }
 
 impl ClientConfig {
-  pub fn get_cache_size(&self) -> usize {
-    self.cache_size.unwrap_or(64)
-  }
-  pub fn get_cache_ttl(&self, default_cache_ttl: Duration) -> Duration {
-    self.cache_ttl.unwrap_or(default_cache_ttl)
-  }
-
   fn to_builder(&self) -> Result<reqwest::ClientBuilder> {
     let mut builder = http_client_builder();
 
@@ -128,15 +132,35 @@ impl ClientConfig {
     Ok(builder)
   }
 
-  pub fn build(&self, default_cache_ttl: Duration) -> Result<Client> {
-    let reqwest_client = self.to_builder()?.build()?;
-    let client = Client::new(
-      self.get_cache_size(),
-      self.get_cache_ttl(default_cache_ttl),
-      reqwest_client,
-      self.assume_content_type.clone(),
+  pub fn validate(&self) -> Result<()> {
+    let _ = self.to_builder()?;
+    if let Some(raw) = &self.assume_content_type {
+      raw.parse::<Mime>()?;
+    }
+    if self.cache_size.is_some() {
+      warn!("client.cache_size is deprecated and has no effect");
+    }
+    Ok(())
+  }
+
+  fn build(&self, cache: Arc<ResponseCache>) -> Result<Client> {
+    let client = self.to_builder()?.build()?;
+    let inner = Arc::new(ClientInner {
+      client,
+      cache,
+      cache_ttl: self.cache_ttl,
+    });
+    Ok(Client { inner })
+  }
+
+  pub fn deprecated_assume_content_type(&self) -> Result<Option<Mime>> {
+    let Some(raw) = &self.assume_content_type else {
+      return Ok(None);
+    };
+    warn!(
+      "client.assume_content_type is deprecated and will be removed in a future version"
     );
-    Ok(client)
+    Ok(Some(raw.parse()?))
   }
 
   pub fn to_yaml(&self) -> Result<String> {
@@ -144,99 +168,113 @@ impl ClientConfig {
   }
 }
 
+// All clients of one endpoint share one response cache.
+pub struct EndpointClients {
+  cache: Arc<ResponseCache>,
+  feed_config: ClientConfig,
+  feed: OnceLock<Client>,
+  master: OnceLock<Client>,
+  custom: Mutex<LruCache<ClientConfig, Client>>,
+}
+
+impl EndpointClients {
+  pub fn new(feed_config: ClientConfig) -> Result<Self> {
+    feed_config.validate()?;
+    let cache = ResponseCache::new(RESPONSE_CACHE_SIZE, Duration::ZERO);
+    let custom_cap = NonZeroUsize::new(CUSTOM_CLIENT_CACHE_CAP).unwrap();
+    Ok(Self {
+      cache: Arc::new(cache),
+      feed_config,
+      feed: OnceLock::new(),
+      master: OnceLock::new(),
+      custom: Mutex::new(LruCache::sparse(custom_cap)),
+    })
+  }
+
+  pub fn client(&self) -> Client {
+    let master = self.master.get_or_init(|| {
+      ClientConfig::default()
+        .build(self.cache.clone())
+        .expect("default client config is valid")
+    });
+    master.clone()
+  }
+
+  pub fn feed_client(&self) -> Client {
+    let feed = self.feed.get_or_init(|| {
+      self
+        .feed_config
+        .build(self.cache.clone())
+        .expect("feed client config is validated in EndpointClients::new")
+    });
+    feed.clone()
+  }
+
+  pub fn custom_client(&self, config: &ClientConfig) -> Result<Client> {
+    let mut clients =
+      self.custom.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(client) = clients.get(config) {
+      return Ok(client.clone());
+    }
+
+    let client = config.build(self.cache.clone())?;
+    clients.put(config.clone(), client.clone());
+    Ok(client)
+  }
+}
+
+// Cheap to clone because HTTP and cache state live behind an Arc.
+#[derive(Clone)]
 pub struct Client {
-  cache: ResponseCache,
+  inner: Arc<ClientInner>,
+}
+
+struct ClientInner {
   client: reqwest::Client,
-  assume_content_type: Option<String>,
+  cache: Arc<ResponseCache>,
+  cache_ttl: Option<Duration>,
 }
 
 impl Client {
-  fn new(
-    cache_size: usize,
-    cache_ttl: Duration,
-    client: reqwest::Client,
-    assume_content_type: Option<String>,
-  ) -> Self {
-    Self {
-      cache: ResponseCache::new(cache_size, cache_ttl),
-      client,
-      assume_content_type,
-    }
-  }
-
-  const ACCEPTED_CONTENT_TYPES: [&'static str; 6] = [
-    "application/xml",
-    "text/xml",
-    "application/rss+xml",
-    "application/atom+xml",
-    "text/html",
-    "*/*",
-  ];
-
-  pub async fn fetch_feed(&self, source: &Url) -> Result<Feed> {
-    let resp = self
-      .get_with(source, |builder| {
-        builder.header("Accept", Self::ACCEPTED_CONTENT_TYPES.join(", "))
-      })
-      .await?
-      .error_for_status()?;
-
-    let content_type = resp.content_type().map(|x| x.essence_str().to_owned());
-
-    let feed = match content_type.as_deref() {
-      Some("text/html") => Feed::from_html_content(&resp.text()?, source)?,
-      Some("application/rss+xml") => Feed::from_rss_content(resp.body())?,
-      Some("application/atom+xml") => Feed::from_atom_content(resp.body())?,
-      Some("application/xml" | "text/xml") => {
-        Feed::from_xml_content(resp.body())?
-      }
-      Some(format) => anyhow::bail!("unsupported feed format: {format}"),
-      None => Feed::from_xml_content(resp.body())?,
-    };
-
-    Ok(feed)
-  }
-
-  pub async fn get(&self, url: &Url) -> Result<Response> {
-    self.get_with(url, |req| req).await
-  }
-
-  pub async fn get_with(
+  pub async fn cached_get(
     &self,
     url: &Url,
-    f: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    default_ttl: Duration,
+  ) -> Result<Response> {
+    let req = reqwest::Request::new(reqwest::Method::GET, url.clone());
+    self.cached_request(req, default_ttl).await
+  }
+
+  // The cache key is the URL alone, so request headers do not split entries.
+  pub async fn cached_request(
+    &self,
+    req: reqwest::Request,
+    default_ttl: Duration,
   ) -> Result<Response> {
     #[cfg(test)]
-    if url.scheme() == "fixture" {
-      return Ok(Response::from_fixture(url));
+    if req.url().scheme() == "fixture" {
+      return Ok(Response::from_fixture(req.url()));
     }
 
-    if let Some(resp) = self.cache.get_cached(url) {
+    if let Some(resp) = self.inner.cache.get_cached(req.url()) {
       return Ok(resp);
     }
 
-    let req_builder = self.client.get(url.clone());
-    let req_builder = f(req_builder);
-
-    let resp = req_builder.send().await?;
-    let resp = Response::from_reqwest_resp(resp).await?;
-    let resp = self.modify_resp(resp);
-    self.cache.insert(url.clone(), resp.clone());
+    let url = req.url().clone();
+    let resp = self.request(req).await?;
+    let ttl = self.inner.cache_ttl.unwrap_or(default_ttl);
+    self.inner.cache.insert_with_ttl(url, resp.clone(), ttl);
     Ok(resp)
   }
 
-  fn modify_resp(&self, mut resp: Response) -> Response {
-    let Some(assume_content_type) = &self.assume_content_type else {
-      return resp;
-    };
-
-    resp.set_content_type(assume_content_type);
-    resp
+  pub async fn request(&self, req: reqwest::Request) -> Result<Response> {
+    let resp = self.inner.client.execute(req).await?;
+    Response::from_reqwest_resp(resp).await
   }
 
   #[cfg(test)]
-  pub fn insert(&self, url: Url, resp: Response) {
-    self.cache.insert(url, resp);
+  pub fn insert(&self, url: Url, resp: Response, ttl: Duration) {
+    self.inner.cache.insert_with_ttl(url, resp, ttl);
   }
 }
 
@@ -244,31 +282,78 @@ impl Client {
 mod tests {
   use super::*;
 
-  fn test_http_client() -> reqwest::Client {
-    http_client_builder().build().unwrap()
+  fn response(url: &Url, body: &str) -> Response {
+    Response::new(
+      url.clone(),
+      reqwest::StatusCode::OK,
+      HeaderMap::new(),
+      body.as_bytes().into(),
+    )
   }
 
   #[tokio::test]
   async fn test_client_cache() {
-    let client =
-      Client::new(1, Duration::from_secs(1), test_http_client(), None);
+    let config = ClientConfig {
+      cache_ttl: Some(Duration::from_secs(1)),
+      ..Default::default()
+    };
+    let client = EndpointClients::new(config).unwrap().feed_client();
     let url = Url::parse("http://example.com").unwrap();
-    let body: Box<str> = "foo".into();
-    let response = Response::new(
-      url.clone(),
-      reqwest::StatusCode::OK,
-      HeaderMap::new(),
-      body.into(),
-    );
+    let expected = response(&url, "foo");
 
-    client.insert(url.clone(), response.clone());
-    let actual = client.get(&url).await.unwrap();
-    let expected = response;
+    client.insert(url.clone(), expected.clone(), Duration::from_secs(1));
+    let actual = client
+      .cached_get(&url, Duration::from_secs(1))
+      .await
+      .unwrap();
 
     assert_eq!(actual.url(), expected.url());
     assert_eq!(actual.status(), expected.status());
     assert_eq!(actual.headers(), expected.headers());
     assert_eq!(actual.body(), expected.body());
+  }
+
+  #[tokio::test]
+  async fn test_endpoint_clients_share_one_cache() {
+    let feed_config = ClientConfig {
+      cache_ttl: Some(Duration::from_secs(60)),
+      ..Default::default()
+    };
+    let clients = EndpointClients::new(feed_config).unwrap();
+    let feed_client = clients.feed_client();
+    let master = clients.client();
+    let custom = clients
+      .custom_client(&ClientConfig {
+        user_agent: Some("custom".to_string()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(feed_client.inner.cache_ttl, Some(Duration::from_secs(60)));
+    assert!(master.inner.cache_ttl.is_none());
+
+    let url = Url::parse("http://example.com").unwrap();
+    feed_client.insert(
+      url.clone(),
+      response(&url, "feed"),
+      Duration::from_secs(60),
+    );
+    for client in [&master, &custom] {
+      let resp = client
+        .cached_get(&url, Duration::from_secs(1))
+        .await
+        .unwrap();
+      assert_eq!(resp.body(), b"feed");
+    }
+  }
+
+  #[test]
+  fn test_endpoint_clients_reject_invalid_feed_config() {
+    let config = ClientConfig {
+      assume_content_type: Some("not a mime".to_string()),
+      ..Default::default()
+    };
+    assert!(EndpointClients::new(config).is_err());
   }
 
   #[cfg(not(feature = "_test-offline"))]
@@ -277,10 +362,14 @@ mod tests {
   #[cfg(not(feature = "_test-offline"))]
   #[tokio::test]
   async fn test_client() {
-    let client =
-      Client::new(0, Duration::from_secs(1), test_http_client(), None);
+    let client = EndpointClients::new(ClientConfig::default())
+      .unwrap()
+      .client();
     let url = Url::parse(YT_SCISHOW_FEED_URL).unwrap();
-    let resp = client.get(&url).await.unwrap();
+    let resp = client
+      .cached_get(&url, Duration::from_secs(1))
+      .await
+      .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     assert_eq!(
       resp.content_type().unwrap().to_string(),

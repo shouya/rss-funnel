@@ -23,9 +23,11 @@ use serde_with::{StringWithSeparator, formats::CommaSeparator, serde_as};
 use url::Url;
 
 use crate::{
+  client::{Client, ClientConfig},
   error::{BaseUrlNotInferred, Result},
   feed::Feed,
   filter_cache::CacheGranularity,
+  server::{EndpointEnv, EndpointParam},
 };
 
 #[serde_as]
@@ -65,6 +67,8 @@ pub struct FilterContext {
   /// Logs collected from the filters. None indicates logging is
   /// disabled.
   logs: Option<Vec<String>>,
+
+  env: EndpointEnv,
 }
 
 pub struct SubContext<'a> {
@@ -85,15 +89,20 @@ impl Drop for SubContext<'_> {
 }
 
 impl FilterContext {
-  #[cfg(test)]
-  pub fn new() -> Self {
+  pub fn new(env: EndpointEnv, param: &EndpointParam) -> Self {
     Self {
-      base: None,
-      filter_skip: None,
-      source: None,
-      extra_queries: HashMap::new(),
+      base: param.base().cloned(),
+      source: param.source().cloned(),
+      filter_skip: param.filter_skip().cloned(),
+      extra_queries: param.extra_queries().clone(),
       logs: None,
+      env,
     }
+  }
+
+  #[cfg(test)]
+  pub fn for_test() -> Self {
+    Self::new(EndpointEnv::for_test(), &EndpointParam::default())
   }
 
   pub fn base(&self) -> Option<&Url> {
@@ -110,6 +119,18 @@ impl FilterContext {
 
   pub fn source(&self) -> Option<&Url> {
     self.source.as_ref()
+  }
+
+  pub fn feed_client(&self) -> Client {
+    self.env.feed_client()
+  }
+
+  pub fn client(&self) -> Client {
+    self.env.client()
+  }
+
+  pub fn custom_client(&self, config: &ClientConfig) -> Result<Client> {
+    self.env.custom_client(config)
   }
 
   #[cfg(test)]
@@ -142,16 +163,6 @@ impl FilterContext {
 
   pub fn logs(&self) -> Option<&[String]> {
     self.logs.as_deref()
-  }
-
-  pub fn from_param(param: &crate::server::EndpointParam) -> Self {
-    Self {
-      base: param.base().cloned(),
-      source: param.source().cloned(),
-      filter_skip: param.filter_skip().cloned(),
-      extra_queries: param.extra_queries().clone(),
-      logs: None,
-    }
   }
 
   pub fn allows_filter(&self, index: usize) -> bool {

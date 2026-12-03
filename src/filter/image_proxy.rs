@@ -308,7 +308,7 @@ mod test {
   }
 
   fn filter_context_fixture() -> FilterContext {
-    let mut ctx = FilterContext::new();
+    let mut ctx = FilterContext::for_test();
     ctx.set_base(Url::parse("http://app.com").unwrap());
     ctx
   }

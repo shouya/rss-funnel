@@ -68,8 +68,8 @@ impl Runtime {
       RemoteResolver,
       FileResolver::default(),
     );
-    let remote_loader = RemoteLoader::default()
-      .with_cache_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cache"));
+    let remote_loader =
+      RemoteLoader::default().with_cache_dir(js_module_cache_dir());
     let loader = (
       BuiltinLoader::default(),
       remote_loader,
@@ -168,6 +168,20 @@ impl Runtime {
       .await
   }
 
+  pub async fn set_http_client(
+    &self,
+    client: crate::client::Client,
+  ) -> JsResult<()> {
+    let client = fetch::HttpClient(client);
+    self
+      .context
+      .with(|ctx| match ctx.store_userdata(client) {
+        Ok(_previous) => Ok(()),
+        Err(e) => Err(JsError::Message(e.to_string())),
+      })
+      .await
+  }
+
   pub async fn extract_console_logs(&self) -> Vec<String> {
     self
       .context
@@ -181,6 +195,26 @@ impl Runtime {
       })
       .await
   }
+}
+
+fn js_module_cache_dir() -> PathBuf {
+  cache_home().join("rss-funnel").join("js-module")
+}
+
+// The XDG base directory spec says to ignore relative paths.
+fn cache_home() -> PathBuf {
+  let absolute_var = |name: &str| {
+    let path = PathBuf::from(std::env::var_os(name)?);
+    path.is_absolute().then_some(path)
+  };
+
+  if let Some(dir) = absolute_var("XDG_CACHE_HOME") {
+    return dir;
+  }
+  if let Some(home) = absolute_var("HOME") {
+    return home.join(".cache");
+  }
+  PathBuf::from("/tmp")
 }
 
 struct RemoteResolver;
@@ -276,7 +310,11 @@ impl RemoteLoader {
   }
 
   fn save_cache(&self, name: &str, code: &str) -> rquickjs::Result<()> {
-    Ok(fs::write(self.cache_file_name(name), code)?)
+    let file = self.cache_file_name(name);
+    if let Some(dir) = file.parent() {
+      fs::create_dir_all(dir)?;
+    }
+    Ok(fs::write(file, code)?)
   }
 
   fn try_load_remote(&self, name: &str) -> rquickjs::Result<String> {

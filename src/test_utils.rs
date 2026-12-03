@@ -1,4 +1,4 @@
-use std::{any::Any, str::FromStr, time::Duration};
+use std::{any::Any, str::FromStr};
 
 use http::Request;
 use mime::Mime;
@@ -6,7 +6,6 @@ use serde::Serialize;
 use tower::Service;
 
 use crate::{
-  client::{Client, ClientConfig},
   feed::Feed,
   filter::{FeedFilterConfig, FilterConfig},
   server::EndpointConfig,
@@ -44,8 +43,7 @@ pub async fn fetch_endpoint(config: &str, query: &str) -> Feed {
   let mut endpoint_service = endpoint_config
     .build()
     .await
-    .expect("failed to create service")
-    .with_client(dummy_client());
+    .expect("failed to create service");
 
   let http_req = Request::get(format!("/endpoint?{query}"))
     .body(axum::body::Body::empty())
@@ -80,10 +78,4 @@ pub async fn fetch_endpoint(config: &str, query: &str) -> Feed {
     .expect("failed to read body");
 
   Feed::from_xml_content(&body).expect("failed to parse feed")
-}
-
-fn dummy_client() -> Client {
-  ClientConfig::default()
-    .build(Duration::from_secs(10))
-    .expect("failed to build client")
 }
