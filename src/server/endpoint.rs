@@ -9,7 +9,6 @@ use axum::RequestExt;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Query};
 use axum::response::IntoResponse;
-use http::header::HOST;
 use http::request::Parts;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -229,9 +228,6 @@ pub struct EndpointParam {
   /// Limit the number of items in the feed
   #[serde(default)]
   limit_posts: Option<usize>,
-  /// The url base of the feed, used for resolving relative urls
-  #[serde(skip)]
-  base: Option<Url>,
   /// The full query string
   #[serde(skip)]
   query: Option<String>,
@@ -247,10 +243,6 @@ impl EndpointParam {
 
   pub const fn all_fields() -> &'static [&'static str] {
     &["source", "filter_skip", "limit_posts"]
-  }
-
-  pub(crate) fn base(&self) -> Option<&Url> {
-    self.base.as_ref()
   }
 
   pub(crate) fn filter_skip(&self) -> Option<&FilterSkip> {
@@ -276,7 +268,6 @@ where
       .await
       .unwrap_or_default();
 
-    param.base = Self::get_base(parts);
     param.query = parts.uri.query().map(std::string::ToString::to_string);
 
     Ok(param)
@@ -288,13 +279,11 @@ impl EndpointParam {
     source: Option<Url>,
     filter_skip: Option<usize>,
     limit_posts: Option<usize>,
-    base: Option<Url>,
   ) -> Self {
     Self {
       source,
       filter_skip: filter_skip.map(FilterSkip::upto),
       limit_posts,
-      base,
       query: None,
       extra_queries: HashMap::new(),
     }
@@ -308,42 +297,6 @@ impl EndpointParam {
     let Query(mut param) = Query::<Self>::try_from_uri(&uri)?;
     param.query = Some(query.to_owned());
     Ok(param)
-  }
-
-  fn get_base(req: &Parts) -> Option<Url> {
-    if let Some(url) = crate::util::app_base_from_env().as_ref() {
-      return Some(url.clone());
-    }
-
-    if let Some(url) = Self::base_from_reverse_proxy(req) {
-      return Some(url);
-    }
-
-    Self::base_from_host(req)
-  }
-
-  fn base_from_reverse_proxy(req: &Parts) -> Option<Url> {
-    let host = req
-      .headers
-      .get("X-Forwarded-Host")
-      .and_then(|x| x.to_str().ok())?;
-
-    let proto = req
-      .headers
-      .get("X-Forwarded-Proto")
-      .and_then(|x| x.to_str().ok())
-      .unwrap_or("http");
-
-    let base = format!("{proto}://{host}/");
-    let base = base.parse().ok()?;
-    Some(base)
-  }
-
-  fn base_from_host(req: &Parts) -> Option<Url> {
-    let host = req.headers.get(HOST)?.to_str().ok()?;
-    let base = format!("http://{host}/");
-    let base = base.parse().ok()?;
-    Some(base)
   }
 }
 

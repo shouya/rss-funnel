@@ -61,9 +61,9 @@ pub struct DynamicSourceUnspecified;
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-  "Can't infer app base, please refer to https://github.com/shouya/rss-funnel/wiki/App-base"
+  "RSS_FUNNEL_APP_BASE must be set when using internal image_proxy (see https://github.com/shouya/rss-funnel/wiki/App-base)"
 )]
-pub struct BaseUrlNotInferred;
+pub struct AppBaseNotSet;
 
 pub fn into_http(e: anyhow::Error) -> (StatusCode, String) {
   for cause in e.chain() {

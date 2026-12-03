@@ -56,20 +56,53 @@ mod app_base {
   use std::sync::LazyLock;
   use url::Url;
 
+  pub(crate) fn normalize_app_base(mut url: Url) -> Url {
+    if !url.path().ends_with('/') {
+      let path = format!("{}/", url.path());
+      url.set_path(&path);
+    }
+    url
+  }
+
   static APP_BASE_URL: LazyLock<Option<Url>> = LazyLock::new(|| {
-    let var = std::env::var("RSS_FUNNEL_APP_BASE").ok();
+    let var = std::env::var("RSS_FUNNEL_APP_BASE")
+      .ok()
+      .filter(|v| !v.is_empty());
     var.map(|v| {
-      v.parse()
-        .expect("Invalid base url specified in RSS_FUNNEL_APP_BASE")
+      let url: Url = v
+        .parse()
+        .expect("Invalid base url specified in RSS_FUNNEL_APP_BASE");
+      normalize_app_base(url)
     })
   });
 
   pub fn app_base_from_env() -> &'static Option<Url> {
     &APP_BASE_URL
   }
+
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_app_base_ensures_trailing_slash() {
+      let cases = [
+        ("https://example.com", "https://example.com/"),
+        ("https://example.com/", "https://example.com/"),
+        ("https://example.com/rss", "https://example.com/rss/"),
+        ("https://example.com/rss/", "https://example.com/rss/"),
+      ];
+
+      for (input, expected) in cases {
+        let actual = normalize_app_base(Url::parse(input).unwrap());
+        assert_eq!(actual.as_str(), expected);
+      }
+    }
+  }
 }
 
 pub use self::app_base::app_base_from_env;
+pub(crate) use self::app_base::normalize_app_base;
 
 mod single_or_vec {
   use serde::{Deserialize, Serialize};

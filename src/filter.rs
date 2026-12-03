@@ -23,7 +23,7 @@ use url::Url;
 
 use crate::{
   client::{Client, ClientConfig},
-  error::{BaseUrlNotInferred, Result},
+  error::Result,
   feed::Feed,
   filter_cache::CacheGranularity,
   server::{EndpointEnv, EndpointParam},
@@ -50,10 +50,6 @@ impl FilterSkip {
 
 #[derive(Clone)]
 pub struct FilterContext {
-  /// The base URL of the application. Used to construct absolute URLs
-  /// from a relative path.
-  base: Option<Url>,
-
   /// User supplied source (`?source=` query parameter)
   source: Option<Url>,
 
@@ -95,7 +91,6 @@ impl FilterContext {
     call_stack: Vec<Arc<str>>,
   ) -> Self {
     Self {
-      base: param.base().cloned(),
       source: param.source().cloned(),
       filter_skip: param.filter_skip().cloned(),
       extra_queries: param.extra_queries().clone(),
@@ -108,14 +103,6 @@ impl FilterContext {
   #[cfg(test)]
   pub fn for_test() -> Self {
     Self::new(EndpointEnv::for_test(), &EndpointParam::default(), Vec::new())
-  }
-
-  pub fn base(&self) -> Option<&Url> {
-    self.base.as_ref()
-  }
-
-  pub fn base_expected(&self) -> Result<&Url> {
-    self.base().ok_or_else(|| BaseUrlNotInferred.into())
   }
 
   pub fn extra_queries(&self) -> &HashMap<String, String> {
@@ -140,11 +127,6 @@ impl FilterContext {
 
   pub async fn fetch_relative(&self, raw_path: &str) -> Result<Feed> {
     self.env.fetch_relative(raw_path, &self.call_stack).await
-  }
-
-  #[cfg(test)]
-  pub fn set_base(&mut self, base: Url) {
-    self.base = Some(base);
   }
 
   pub fn subcontext(&mut self) -> SubContext<'_> {
