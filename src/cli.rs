@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use url::Url;
 
 use crate::{
@@ -15,7 +16,8 @@ pub struct Cli {
   #[clap(subcommand)]
   subcmd: SubCommand,
 
-  #[clap(long, short, env = "RSS_FUNNEL_CONFIG")]
+  /// [Deprecated] Config file path (pass after the subcommand instead)
+  #[clap(long, short)]
   config: Option<PathBuf>,
 }
 
@@ -43,6 +45,9 @@ struct HealthCheckConfig {
 
 #[derive(Parser)]
 struct TestConfig {
+  /// Config file path
+  #[clap(long, short, env = "RSS_FUNNEL_CONFIG")]
+  config: Option<PathBuf>,
   /// The endpoint to test
   endpoint: String,
   /// The source URL to use for the endpoint
@@ -102,10 +107,11 @@ impl RootConfig {
   }
 
   fn get_endpoint(&self, endpoint: &str) -> Option<EndpointConfig> {
+    let target = endpoint.trim_start_matches('/');
     self
       .endpoints
       .iter()
-      .find(|e| *e.path == *endpoint)
+      .find(|e| e.path_sans_slash() == target)
       .cloned()
   }
 
@@ -117,21 +123,49 @@ impl RootConfig {
 impl Cli {
   pub async fn run(self) -> Result<()> {
     match self.subcmd {
-      SubCommand::Server(server_config) => {
-        server_config.run(self.config.as_deref()).await
+      SubCommand::Server(mut server_config) => {
+        let config = resolve_config(server_config.take_config(), self.config)?;
+        server_config.run(config.as_deref()).await
       }
       SubCommand::Test(test_config) => {
-        let config = self
-          .config
-          .expect("config file is required for endpoint testing");
+        let config = resolve_config(test_config.config.clone(), self.config)?
+          .ok_or_else(|| {
+          anyhow::anyhow!("config file is required for endpoint testing")
+        })?;
         let feed_defn = RootConfig::load_from_file(&config)?;
         test_endpoint(feed_defn, &test_config).await;
         Ok(())
       }
       SubCommand::HealthCheck(health_check_config) => {
+        if self.config.is_some() {
+          warn!(
+            "passing -c/--config before the subcommand is deprecated and will be removed in a future release"
+          );
+        }
         health_check(health_check_config).await
       }
     }
+  }
+}
+
+fn resolve_config(
+  subcmd_config: Option<PathBuf>,
+  legacy_config: Option<PathBuf>,
+) -> Result<Option<PathBuf>> {
+  match (subcmd_config, legacy_config) {
+    (Some(_), Some(_)) if std::env::var_os("RSS_FUNNEL_CONFIG").is_none() => {
+      anyhow::bail!(
+        "cannot specify -c/--config both before and after the subcommand"
+      );
+    }
+    (_, Some(path)) => {
+      warn!(
+        "passing -c/--config before the subcommand is deprecated and will be removed in a future release; pass it after the subcommand instead"
+      );
+      Ok(Some(path))
+    }
+    (Some(path), None) => Ok(Some(path)),
+    (None, None) => Ok(None),
   }
 }
 
@@ -183,5 +217,65 @@ async fn health_check(health_check_config: HealthCheckConfig) -> Result<()> {
       eprintln!("{url} returned {status}");
       std::process::exit(1);
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn parse_config_after_subcommand() {
+    let cli =
+      Cli::try_parse_from(["rss-funnel", "server", "-c", "funnel.yaml"])
+        .unwrap();
+    assert!(cli.config.is_none());
+    let SubCommand::Server(mut server) = cli.subcmd else {
+      panic!("expected server subcommand");
+    };
+    assert_eq!(server.take_config(), Some(PathBuf::from("funnel.yaml")));
+  }
+
+  #[test]
+  fn parse_deprecated_global_config_before_subcommand() {
+    let cli =
+      Cli::try_parse_from(["rss-funnel", "-c", "funnel.yaml", "server"])
+        .unwrap();
+    assert_eq!(cli.config, Some(PathBuf::from("funnel.yaml")));
+    let SubCommand::Server(mut server) = cli.subcmd else {
+      panic!("expected server subcommand");
+    };
+    assert!(server.take_config().is_none());
+  }
+
+  #[test]
+  fn parse_test_config_both_positions() {
+    let after = Cli::try_parse_from([
+      "rss-funnel",
+      "test",
+      "-c",
+      "funnel.yaml",
+      "/hn.xml",
+    ])
+    .unwrap();
+    assert!(after.config.is_none());
+    let SubCommand::Test(test) = after.subcmd else {
+      panic!("expected test subcommand");
+    };
+    assert_eq!(test.config, Some(PathBuf::from("funnel.yaml")));
+
+    let before = Cli::try_parse_from([
+      "rss-funnel",
+      "-c",
+      "funnel.yaml",
+      "test",
+      "/hn.xml",
+    ])
+    .unwrap();
+    assert_eq!(before.config, Some(PathBuf::from("funnel.yaml")));
+    let SubCommand::Test(test) = before.subcmd else {
+      panic!("expected test subcommand");
+    };
+    assert!(test.config.is_none());
   }
 }

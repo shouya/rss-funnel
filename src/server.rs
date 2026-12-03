@@ -4,7 +4,10 @@ pub mod image_proxy;
 mod watcher;
 mod web;
 
-use std::{path::Path, sync::Arc};
+use std::{
+  path::{Path, PathBuf},
+  sync::Arc,
+};
 
 use axum::{
   Extension, Router,
@@ -27,6 +30,10 @@ use self::{feed_service::FeedService, watcher::Watcher};
 
 #[derive(Parser, Clone)]
 pub struct ServerConfig {
+  /// Config file path
+  #[clap(long, short, env = "RSS_FUNNEL_CONFIG")]
+  config: Option<PathBuf>,
+
   /// The address to bind to
   #[clap(
     long,
@@ -42,6 +49,10 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
+  pub fn take_config(&mut self) -> Option<PathBuf> {
+    self.config.take()
+  }
+
   pub async fn run(self, config_path: Option<&Path>) -> Result<()> {
     if let Some(config_path) = config_path {
       info!("loading config from {:?}", config_path);

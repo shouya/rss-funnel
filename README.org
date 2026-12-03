@@ -75,7 +75,7 @@ endpoints:
 Save the above file as =/path/to/funnel.yaml= and run the following command:
 
 #+begin_src
-rss-funnel -c /path/to/funnel.yaml server
+rss-funnel server -c /path/to/funnel.yaml
 #+end_src
 
 You can optionally specify the bind address and port (default =127.0.0.1:4080=). Detailed usage can be found in the =--help= output.

@@ -3,7 +3,7 @@
 I typically run the following command to rebuild on changes.
 
 #+begin_src bash
-RUST_BACKTRACE=1 cargo watch -c -x 'run -- -c ~/.config/rss-funnel/funnel.yaml server' -w ~/.config/rss-funnel/funnel.yaml -w src/ -w Cargo.toml
+RUST_BACKTRACE=1 cargo watch -c -x 'run -- server -c ~/.config/rss-funnel/funnel.yaml' -w ~/.config/rss-funnel/funnel.yaml -w src/ -w Cargo.toml
 #+end_src
 
 * Building the project
