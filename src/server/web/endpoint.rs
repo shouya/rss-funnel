@@ -6,7 +6,9 @@ use url::Url;
 
 use crate::{
   feed::{Feed, NormalizedPost, Post},
-  server::{EndpointParam, endpoint::EndpointService, web::sprite},
+  server::{
+    EndpointParam, EndpointPrefix, endpoint::EndpointService, web::sprite,
+  },
   source::{FromScratch, Location, Source},
   util::relative_path,
 };
@@ -14,10 +16,13 @@ use crate::{
 pub async fn render_endpoint_page(
   endpoint: EndpointService,
   path: String,
+  endpoint_prefix: &EndpointPrefix,
   param: EndpointParam,
   // (style, message)
   reload_message: Option<(&str, String)>,
 ) -> Markup {
+  let feed_path = endpoint_prefix.endpoint_path(&path);
+  let endpoint_page_path = relative_path(&format!("endpoint/{path}"));
   // render source control
   let source = source_control_fragment(&path, endpoint.source(), &param);
 
@@ -51,16 +56,19 @@ pub async fn render_endpoint_page(
     body {
       header .header-bar {
         button .left-button {
-          @let home_path = relative_path("_/");
+          @let home_path = relative_path("endpoints");
           a href=(home_path) { "Back" }
         }
         h2 { (path) }
-        button .button title="Copy Endpoint URL" onclick="copyToClipboard()" {
+        button .button
+          title="Copy Endpoint URL"
+          data-feed-path=(feed_path)
+          onclick="copyToClipboard(this)" {
           (sprite("copy"))
         }
         button .button
           name="reload"
-          hx-get=(format!("/_/endpoint/{path}"))
+          hx-get=(endpoint_page_path)
           hx-indicator=".loading"
           hx-include=".hx-included"
           hx-target="main"
@@ -121,7 +129,7 @@ fn location_fragment(
 ) -> Markup {
   match location {
     Location::Dynamic => html! {
-      @let endpoint_path = relative_path(&format!("_/endpoint/{path}"));
+      @let endpoint_path = relative_path(&format!("endpoint/{path}"));
       input
         .hx-included.grow
         type="text"
@@ -186,7 +194,7 @@ fn source_template_fragment(
       @match fragment {
         Either::Left(plain) => span style="white-space: nowrap" { (plain) },
         Either::Right((name, Some(placeholder))) => {
-          @let endpoint_path = relative_path(&format!("_/endpoint/{path}"));
+          @let endpoint_path = relative_path(&format!("endpoint/{path}"));
           @let value=queries.get(name);
           @let default_value=placeholder.default.as_ref();
           @let value=value.or(default_value);
@@ -259,7 +267,7 @@ fn render_config_fragment(
     } @else {
       div {
         header { b { "Filters:" } }
-        @let endpoint_path = relative_path(&format!("_/endpoint/{path}"));
+        @let endpoint_path = relative_path(&format!("endpoint/{path}"));
         ul #filter-list .hx-included
           hx-vals="js:{...gatherFilterSkip()}"
           hx-get=(endpoint_path)

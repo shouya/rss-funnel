@@ -9,16 +9,17 @@ use http::StatusCode;
 use rand::{TryRng as _, rngs::SysRng};
 use tokio::sync::RwLock;
 use tower::Service;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::cli::RootConfig;
 use crate::error::{ConfigError, Result};
 
-use super::{EndpointConfig, endpoint::EndpointService};
+use super::{EndpointConfig, EndpointPrefix, endpoint::EndpointService};
 
 // can be cheaply cloned.
 #[derive(Clone)]
 pub struct FeedService {
+  endpoint_prefix: EndpointPrefix,
   inner: Arc<RwLock<Inner>>,
 }
 
@@ -41,6 +42,15 @@ impl FeedService {
     let config = RootConfig::load_from_file(path)?;
     Self::build(config, Some(path)).await
   }
+
+  pub fn endpoint_prefix(&self) -> &EndpointPrefix {
+    &self.endpoint_prefix
+  }
+
+  #[cfg(test)]
+  pub(super) async fn from_config(root_config: RootConfig) -> Result<Self> {
+    Self::build(root_config, None).await
+  }
 }
 
 impl FeedService {
@@ -48,11 +58,13 @@ impl FeedService {
     root_config: RootConfig,
     config_path: Option<&std::path::Path>,
   ) -> Result<Self> {
+    let endpoint_prefix = root_config.endpoint_prefix.clone();
+
     let mut endpoints = HashMap::new();
     for endpoint_config in root_config.endpoints.clone() {
       let path = endpoint_config.path_sans_slash().to_owned();
       let endpoint_service = endpoint_config.build().await?;
-      info!("loaded endpoint: /{}", path);
+      info!("loaded endpoint: {}", endpoint_prefix.endpoint_path(&path));
       if endpoints.contains_key(&path) {
         anyhow::bail!("duplicate endpoint: {path}");
       }
@@ -69,6 +81,7 @@ impl FeedService {
     };
 
     Ok(Self {
+      endpoint_prefix,
       inner: Arc::new(RwLock::new(inner)),
     })
   }
@@ -162,6 +175,10 @@ impl FeedService {
       }
     }
 
+    if inner.root_config.endpoint_prefix != feed_defn.endpoint_prefix {
+      warn!("endpoint_prefix updated, please restart to take effect");
+    }
+
     if inner.root_config.auth != feed_defn.auth {
       inner.session_id = None;
     }
@@ -180,7 +197,8 @@ impl FeedService {
     Extension(service): Extension<FeedService>,
     request: Request,
   ) -> Response {
-    match service.get_endpoint(&path).await {
+    let path = path.trim_start_matches('/');
+    match service.get_endpoint(path).await {
       Some(mut endpoint) => endpoint
         .call(request)
         .await

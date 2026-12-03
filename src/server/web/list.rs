@@ -31,7 +31,7 @@ pub fn render_endpoint_list_page(
 
         button .button
           name="reload"
-          hx-get=(relative_path("_/endpoints"))
+          hx-get=(relative_path("endpoints"))
           hx-target="main"
           hx-select="main"
           title="Reload config file" {
@@ -61,7 +61,7 @@ fn endpoint_list_entry_fragment(endpoint: &EndpointConfig) -> Markup {
     li {
       p {
         @let normalized_path = endpoint.path.trim_start_matches('/');
-        @let endpoint_path = format!("_/endpoint/{normalized_path}");
+        @let endpoint_path = format!("endpoint/{normalized_path}");
         @let endpoint_path = relative_path(&endpoint_path);
         a href=(endpoint_path) {
           (endpoint.path)
@@ -93,31 +93,17 @@ fn url_host(url: impl TryInto<Url>) -> Option<String> {
   url.host_str().map(std::borrow::ToOwned::to_owned)
 }
 
-fn url_path(url: impl TryInto<Url>) -> Option<String> {
-  let Ok(url) = url.try_into() else {
-    return None;
-  };
-
-  Some(url.path().to_owned())
-}
-
 fn short_source_repr(source: &SourceConfig) -> Markup {
   match source {
     SourceConfig::Dynamic => html! {
       span .tag.dynamic { "dynamic" }
     },
     SourceConfig::Simple(url) if url.starts_with('/') => {
-      let path = url_path(url.as_str());
-      let path = path.map(|p| relative_path(&format!("_/{p})")));
+      let clean = url.trim_start_matches('/');
+      let path = relative_path(&format!("endpoint/{clean}"));
       html! {
-        @if let Some(path) = path {
-          span .tag.local {
-            a href=(path) { "local" }
-          }
-        } @else {
-          span .tag.local title=(url) {
-            "local"
-          }
+        span .tag.local {
+          a href=(path) { "local" }
         }
       }
     }

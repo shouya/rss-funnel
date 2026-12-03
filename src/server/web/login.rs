@@ -92,13 +92,13 @@ impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Auth {
 }
 
 fn redir_login() -> Response {
-  let login_path = relative_path("_/login?login_required=1");
+  let login_path = relative_path("login?login_required=1");
   Redirect::to(&login_path).into_response()
 }
 
 pub async fn handle_logout(cookie_jar: CookieJar) -> impl IntoResponse {
   let cookie_jar = cookie_jar.remove("session_id");
-  let login_path = relative_path("_/login?logged_out=1");
+  let login_path = relative_path("login?logged_out=1");
   (cookie_jar, Redirect::to(&login_path)).into_response()
 }
 
@@ -118,10 +118,10 @@ pub async fn handle_login(
     feed_service.login(&params.username, &params.password).await
   {
     let cookie_jar = cookie_jar.add(("session_id", session_id));
-    let home_path = relative_path("_/");
+    let home_path = relative_path("endpoints");
     (cookie_jar, Redirect::to(&home_path)).into_response()
   } else {
-    let login_path = relative_path("_/login?bad_auth=1");
+    let login_path = relative_path("login?bad_auth=1");
     Redirect::to(&login_path).into_response()
   }
 }

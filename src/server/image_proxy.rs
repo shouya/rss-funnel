@@ -18,7 +18,7 @@ lazy_static::lazy_static! {
 }
 
 pub fn router() -> Router {
-  let image_proxy_path = relative_path("_image");
+  let image_proxy_path = relative_path("image");
   info!("handling image proxy: {image_proxy_path}");
 
   use tower_http::cors::AllowOrigin;
@@ -27,7 +27,7 @@ pub fn router() -> Router {
     .allow_methods(vec![http::Method::GET]);
 
   Router::new()
-    .route("/_image", axum::routing::get(handler))
+    .route("/image", axum::routing::get(handler))
     .layer(cors)
     .layer(Extension(CachedClient::default()))
 }

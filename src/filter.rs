@@ -26,7 +26,7 @@ use crate::{
   error::{BaseUrlNotInferred, Result},
   feed::Feed,
   filter_cache::CacheGranularity,
-  server::{EndpointEnv, EndpointParam},
+  server::{EndpointEnv, EndpointParam, EndpointPrefix},
 };
 
 #[serde_as]
@@ -53,6 +53,9 @@ pub struct FilterContext {
   /// The base URL of the application. Used to construct absolute URLs
   /// from a relative path.
   base: Option<Url>,
+
+  /// The endpoint prefix for resolving relative endpoint URLs
+  endpoint_prefix: EndpointPrefix,
 
   /// User supplied source (`?source=` query parameter)
   source: Option<Url>,
@@ -91,6 +94,7 @@ impl FilterContext {
   pub fn new(env: EndpointEnv, param: &EndpointParam) -> Self {
     Self {
       base: param.base().cloned(),
+      endpoint_prefix: param.endpoint_prefix().clone(),
       source: param.source().cloned(),
       filter_skip: param.filter_skip().cloned(),
       extra_queries: param.extra_queries().clone(),
@@ -106,6 +110,10 @@ impl FilterContext {
 
   pub fn base(&self) -> Option<&Url> {
     self.base.as_ref()
+  }
+
+  pub fn endpoint_prefix(&self) -> &EndpointPrefix {
+    &self.endpoint_prefix
   }
 
   pub fn base_expected(&self) -> Result<&Url> {

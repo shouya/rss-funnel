@@ -7,7 +7,7 @@ use url::Url;
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 use crate::{error::Result, feed::Feed};
 
-const IMAGE_PROXY_ROUTE: &str = "_image";
+const IMAGE_PROXY_ROUTE: &str = "image";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Config {
@@ -233,7 +233,7 @@ mod test {
 
     let expected = r#"
       <p><img src="http://a1.com/a.jpg"></p>
-      <img class="proxy" src="http://app.com/_image?url=http%3A%2F%2Fa2.com%2Fa.jpg">
+      <img class="proxy" src="http://app.com/image?url=http%3A%2F%2Fa2.com%2Fa.jpg">
       <img class="proxy" src="http://a3.com/a.jpg">
     "#;
 
@@ -260,14 +260,14 @@ mod test {
     "#;
     let expected = r#"
       <img class="proxy"
-           src="http://app.com/_image?url=http%3A%2F%2Fa1.com%2Fa.jpg"
-           srcset="http://app.com/_image?url=http%3A%2F%2Fa1.com%2Fa.jpg 1x,
-                   http://app.com/_image?url=http%3A%2F%2Fa2.com%2Fa.jpg 2x,
+           src="http://app.com/image?url=http%3A%2F%2Fa1.com%2Fa.jpg"
+           srcset="http://app.com/image?url=http%3A%2F%2Fa1.com%2Fa.jpg 1x,
+                   http://app.com/image?url=http%3A%2F%2Fa2.com%2Fa.jpg 2x,
                    http://a3.com/a.jpg 3x">
       <img class="proxy"
-           src="http://app.com/_image?url=http%3A%2F%2Fa1.com%2Fa.jpg"
-           srcset="http://app.com/_image?url=http%3A%2F%2Fa1.com%2Fa.jpg,
-                   http://app.com/_image?url=http%3A%2F%2Fa2.com%2Fa.jpg,
+           src="http://app.com/image?url=http%3A%2F%2Fa1.com%2Fa.jpg"
+           srcset="http://app.com/image?url=http%3A%2F%2Fa1.com%2Fa.jpg,
+                   http://app.com/image?url=http%3A%2F%2Fa2.com%2Fa.jpg,
                    http://a3.com/a.jpg">
     "#;
 

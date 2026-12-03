@@ -24,6 +24,8 @@ use crate::filter_pipeline::{FilterPipeline, FilterPipelineConfig};
 use crate::otf_filter::{OnTheFlyFilter, OnTheFlyFilterQuery};
 use crate::source::{Source, SourceConfig};
 
+use super::{EndpointPrefix, feed_service::FeedService};
+
 type Request = http::Request<Body>;
 type Response = http::Response<Body>;
 
@@ -149,6 +151,9 @@ pub struct EndpointParam {
   /// The url base of the feed, used for resolving relative urls
   #[serde(skip)]
   base: Option<Url>,
+  /// The endpoint prefix for resolving relative endpoint urls
+  #[serde(skip)]
+  endpoint_prefix: EndpointPrefix,
   /// The full query string
   #[serde(skip)]
   query: Option<String>,
@@ -168,6 +173,10 @@ impl EndpointParam {
 
   pub(crate) fn base(&self) -> Option<&Url> {
     self.base.as_ref()
+  }
+
+  pub(crate) fn endpoint_prefix(&self) -> &EndpointPrefix {
+    &self.endpoint_prefix
   }
 
   pub(crate) fn filter_skip(&self) -> Option<&FilterSkip> {
@@ -196,6 +205,9 @@ where
     let query = parts.uri.query().map(std::string::ToString::to_string);
 
     param.base = Self::get_base(parts);
+    if let Some(feed_service) = parts.extensions.get::<FeedService>() {
+      param.endpoint_prefix = feed_service.endpoint_prefix().clone();
+    }
     param.query = query;
 
     Ok(param)
@@ -214,6 +226,7 @@ impl EndpointParam {
       filter_skip: filter_skip.map(FilterSkip::upto),
       limit_posts,
       base,
+      endpoint_prefix: EndpointPrefix::default(),
       query: None,
       extra_queries: HashMap::new(),
     }

@@ -8,11 +8,11 @@ use axum::{
   Extension, Router,
   extract::{Path, Request},
   middleware::{self, Next},
-  response::{IntoResponse, Redirect, Response},
+  response::{IntoResponse, Response},
   routing,
 };
 use http::StatusCode;
-use login::Auth;
+pub(super) use login::Auth;
 use maud::{Markup, html};
 
 use crate::util::relative_path;
@@ -37,7 +37,6 @@ impl Asset {
 
 pub fn router() -> Router {
   Router::new()
-    .route("/", routing::get(handle_home))
     .route(
       "/login",
       routing::get(login::handle_login_page).post(login::handle_login),
@@ -45,7 +44,7 @@ pub fn router() -> Router {
     .route("/logout", routing::get(login::handle_logout))
     // requires login
     .route("/endpoints", routing::get(handle_endpoint_list))
-    .route("/endpoint/{path}", routing::get(handle_endpoint))
+    .route("/endpoint/{*path}", routing::get(handle_endpoint))
     .route("/sprite.svg", routing::get(handle_sprite))
     .layer(middleware::from_fn(require_auth_configured))
 }
@@ -107,16 +106,6 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for AutoReload {
   }
 }
 
-async fn handle_home(auth: Option<Auth>) -> impl IntoResponse {
-  if auth.is_some() {
-    let endpoints_path = relative_path("_/endpoints");
-    Redirect::temporary(&endpoints_path)
-  } else {
-    let login_path = relative_path("_/login");
-    Redirect::temporary(&login_path)
-  }
-}
-
 async fn handle_endpoint_list(
   _: Auth,
   auto_reload: AutoReload,
@@ -135,14 +124,21 @@ async fn handle_endpoint(
   Extension(service): Extension<FeedService>,
   param: EndpointParam,
 ) -> Result<Markup, Response> {
+  let path = path.trim_start_matches('/').to_owned();
   let endpoint = service.get_endpoint(&path).await.ok_or_else(|| {
     (StatusCode::NOT_FOUND, format!("Endpoint {path} not found"))
       .into_response()
   })?;
 
   let reload_message = auto_reload.flash_message(&service).await;
-  let page =
-    endpoint::render_endpoint_page(endpoint, path, param, reload_message).await;
+  let page = endpoint::render_endpoint_page(
+    endpoint,
+    path,
+    service.endpoint_prefix(),
+    param,
+    reload_message,
+  )
+  .await;
 
   Ok(page)
 }
@@ -165,7 +161,7 @@ fn favicon() -> Markup {
 }
 
 fn sprite(icon: &str) -> Markup {
-  let sprite_path = relative_path("_/sprite.svg");
+  let sprite_path = relative_path("sprite.svg");
   html! {
     svg class="icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" {
       use xlink:href=(format!("{sprite_path}#{icon}"));

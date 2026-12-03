@@ -7,7 +7,7 @@ use url::Url;
 
 use crate::{
   error::Result,
-  server::{self, EndpointConfig, ServerConfig},
+  server::{self, EndpointConfig, EndpointPrefix, ServerConfig},
   util::relative_path,
 };
 
@@ -78,9 +78,14 @@ impl TestConfig {
   }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(
+  Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash,
+)]
 pub struct RootConfig {
+  #[serde(default)]
   pub auth: Option<AuthConfig>,
+  #[serde(default, skip_serializing_if = "EndpointPrefix::is_unset")]
+  pub endpoint_prefix: EndpointPrefix,
   pub endpoints: Vec<EndpointConfig>,
 }
 
@@ -95,8 +100,8 @@ impl RootConfig {
   pub fn on_the_fly(path: &str) -> Self {
     let endpoint = EndpointConfig::default_on_the_fly(path);
     Self {
-      auth: None,
       endpoints: vec![endpoint],
+      ..Default::default()
     }
   }
 
@@ -201,7 +206,7 @@ async fn health_check(health_check_config: HealthCheckConfig) -> Result<()> {
     server = format!("http://{server}");
   }
 
-  let path = relative_path("_health");
+  let path = relative_path("health");
   let url = Url::parse(&server)?.join(&path)?;
   match reqwest::get(url.clone()).await {
     Ok(res) if res.status().is_success() => {

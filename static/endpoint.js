@@ -37,8 +37,9 @@ function fillEntryContent(id) {
   shadowRoot.innerHTML = content;
 }
 
-function copyToClipboard() {
-  const url = window.location.href.replace(/\/_\/endpoint\//, "/");
-  navigator.clipboard.writeText(url);
-  alert("Copied: " + url);
+function copyToClipboard(button) {
+  const url = new URL(button.dataset.feedPath, window.location.origin);
+  url.search = window.location.search;
+  navigator.clipboard.writeText(url.href);
+  alert("Copied: " + url.href);
 }
