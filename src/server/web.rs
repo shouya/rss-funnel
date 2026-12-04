@@ -2,7 +2,7 @@ mod endpoint;
 mod list;
 mod login;
 
-use std::{borrow::Cow, convert::Infallible};
+use std::borrow::Cow;
 
 use axum::{
   Extension, Router,
@@ -13,6 +13,7 @@ use axum::{
 };
 use http::StatusCode;
 pub(super) use login::Auth;
+use login::LoginRateLimiter;
 use maud::{Markup, html};
 
 use crate::util::relative_path;
@@ -41,11 +42,18 @@ pub fn router() -> Router {
       "/login",
       routing::get(login::handle_login_page).post(login::handle_login),
     )
-    .route("/logout", routing::get(login::handle_logout))
+    .route("/logout", routing::post(login::handle_logout))
     // requires login
-    .route("/endpoints", routing::get(handle_endpoint_list))
-    .route("/endpoint/{*path}", routing::get(handle_endpoint))
+    .route(
+      "/endpoints",
+      routing::get(handle_endpoint_list).post(handle_endpoint_list_reload),
+    )
+    .route(
+      "/endpoint/{*path}",
+      routing::get(handle_endpoint).post(handle_endpoint_reload),
+    )
     .route("/sprite.svg", routing::get(handle_sprite))
+    .layer(Extension(LoginRateLimiter::default()))
     .layer(middleware::from_fn(require_auth_configured))
 }
 
@@ -66,63 +74,58 @@ async fn handle_sprite() -> impl IntoResponse {
   (StatusCode::OK, [("Content-Type", "image/svg+xml")], svg)
 }
 
-// bool: whether the reload is successful
-struct AutoReload(Option<bool>);
-
-impl AutoReload {
-  // (style, message)
-  async fn flash_message(
-    &self,
-    service: &FeedService,
-  ) -> Option<(&'static str, String)> {
-    match self.0 {
-      None => None,
-      Some(true) => Some(("success", "Config reloaded.".to_owned())),
-      Some(false) => service.with_error(|e| ("error", e.to_string())).await,
-    }
-  }
-}
-
-impl<S: Send + Sync> axum::extract::FromRequestParts<S> for AutoReload {
-  type Rejection = Infallible;
-
-  async fn from_request_parts(
-    parts: &mut http::request::Parts,
-    _state: &S,
-  ) -> Result<Self, Self::Rejection> {
-    let Some(value) = parts.headers.get("HX-Trigger-Name") else {
-      return Ok(Self(None));
-    };
-
-    if value.as_bytes() != b"reload" {
-      return Ok(Self(None));
-    }
-
-    let Some(feed_service) = parts.extensions.get::<FeedService>() else {
-      return Ok(Self(None));
-    };
-
-    Ok(Self(Some(feed_service.reload().await)))
+async fn reload_flash_message(
+  service: &FeedService,
+) -> Option<(&'static str, String)> {
+  if service.reload().await {
+    Some(("success", "Config reloaded.".to_owned()))
+  } else {
+    service.with_error(|e| ("error", e.to_string())).await
   }
 }
 
 async fn handle_endpoint_list(
   _: Auth,
-  auto_reload: AutoReload,
   Extension(service): Extension<FeedService>,
 ) -> Markup {
   let root_config = service.root_config().await;
+  list::render_endpoint_list_page(&root_config, None)
+}
 
-  let reload_message = auto_reload.flash_message(&service).await;
+async fn handle_endpoint_list_reload(
+  _: Auth,
+  Extension(service): Extension<FeedService>,
+) -> Markup {
+  let reload_message = reload_flash_message(&service).await;
+  let root_config = service.root_config().await;
   list::render_endpoint_list_page(&root_config, reload_message)
 }
 
 async fn handle_endpoint(
   _: Auth,
   Path(path): Path<String>,
-  auto_reload: AutoReload,
   Extension(service): Extension<FeedService>,
   param: EndpointParam,
+) -> Result<Markup, Response> {
+  render_endpoint(&service, path, param, None).await
+}
+
+async fn handle_endpoint_reload(
+  _: Auth,
+  Path(path): Path<String>,
+  Extension(service): Extension<FeedService>,
+  body: String,
+) -> Result<Markup, Response> {
+  let param = EndpointParam::from_query(Some(&body)).unwrap_or_default();
+  let reload_message = reload_flash_message(&service).await;
+  render_endpoint(&service, path, param, reload_message).await
+}
+
+async fn render_endpoint(
+  service: &FeedService,
+  path: String,
+  param: EndpointParam,
+  reload_message: Option<(&str, String)>,
 ) -> Result<Markup, Response> {
   let path = path.trim_start_matches('/').to_owned();
   let endpoint = service.get_endpoint(&path).await.ok_or_else(|| {
@@ -130,7 +133,6 @@ async fn handle_endpoint(
       .into_response()
   })?;
 
-  let reload_message = auto_reload.flash_message(&service).await;
   let page = endpoint::render_endpoint_page(
     endpoint,
     path,

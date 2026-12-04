@@ -1,15 +1,58 @@
-use std::{borrow::Cow, convert::Infallible};
+use std::{
+  borrow::Cow,
+  convert::Infallible,
+  sync::{Arc, Mutex},
+  time::{Duration, Instant},
+};
 
 use axum::{
   Extension, Form,
   extract::FromRequestParts,
   response::{IntoResponse, Redirect, Response},
 };
-use axum_extra::extract::CookieJar;
+use axum_extra::extract::{
+  CookieJar,
+  cookie::{Cookie, SameSite},
+};
 use http::{StatusCode, request::Parts};
 use maud::{DOCTYPE, PreEscaped, html};
 
-use crate::{server::feed_service::FeedService, util::relative_path};
+use crate::{
+  server::feed_service::{FeedService, SESSION_TTL},
+  util::{app_base_from_env, relative_path},
+};
+
+const SESSION_COOKIE_NAME: &str = "session_id";
+const MAX_FAILED_LOGINS: usize = 5;
+const LOGIN_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+// Global because there is one account: the limit protects its password, not a client.
+#[derive(Clone, Default)]
+pub struct LoginRateLimiter {
+  failures: Arc<Mutex<Vec<Instant>>>,
+}
+
+impl LoginRateLimiter {
+  fn is_limited(&self, now: Instant) -> bool {
+    let mut failures = self.failures.lock().unwrap();
+    failures.retain(|t| now.saturating_duration_since(*t) < LOGIN_WINDOW);
+    failures.len() >= MAX_FAILED_LOGINS
+  }
+
+  fn record_failure(&self, now: Instant) {
+    self.failures.lock().unwrap().push(now);
+  }
+
+  fn reset(&self) {
+    self.failures.lock().unwrap().clear();
+  }
+}
+
+fn cookie_is_secure() -> bool {
+  app_base_from_env()
+    .as_ref()
+    .is_some_and(|url| url.scheme() == "https")
+}
 
 // Put this in request context
 pub struct Auth;
@@ -67,7 +110,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Auth {
       .map_err(axum::response::IntoResponse::into_response)?;
 
     let session_id = cookie_jar
-      .get("session_id")
+      .get(SESSION_COOKIE_NAME)
       .ok_or_else(redir_login)?
       .value();
 
@@ -96,8 +139,34 @@ fn redir_login() -> Response {
   Redirect::to(&login_path).into_response()
 }
 
-pub async fn handle_logout(cookie_jar: CookieJar) -> impl IntoResponse {
-  let cookie_jar = cookie_jar.remove("session_id");
+fn session_cookie(session_id: String) -> Cookie<'static> {
+  Cookie::build((SESSION_COOKIE_NAME, session_id))
+    .path(relative_path(""))
+    .http_only(true)
+    .same_site(SameSite::Lax)
+    .secure(cookie_is_secure())
+    .max_age(cookie::time::Duration::seconds(SESSION_TTL.as_secs() as i64))
+    .build()
+}
+
+fn session_cookie_removal() -> Cookie<'static> {
+  let mut cookie = Cookie::build((SESSION_COOKIE_NAME, ""))
+    .path(relative_path(""))
+    .http_only(true)
+    .same_site(SameSite::Lax)
+    .secure(cookie_is_secure())
+    .build();
+  cookie.make_removal();
+  cookie
+}
+
+pub async fn handle_logout(
+  _: Auth,
+  cookie_jar: CookieJar,
+  Extension(feed_service): Extension<FeedService>,
+) -> impl IntoResponse {
+  feed_service.logout().await;
+  let cookie_jar = cookie_jar.add(session_cookie_removal());
   let login_path = relative_path("login?logged_out=1");
   (cookie_jar, Redirect::to(&login_path)).into_response()
 }
@@ -111,18 +180,30 @@ pub struct HandleLoginParams {
 pub async fn handle_login(
   cookie_jar: CookieJar,
   Extension(feed_service): Extension<FeedService>,
+  Extension(rate_limiter): Extension<LoginRateLimiter>,
   Form(params): Form<HandleLoginParams>,
 ) -> Response {
-  let cookie_jar = cookie_jar.remove("session_id");
+  let now = Instant::now();
+  if rate_limiter.is_limited(now) {
+    return (
+      StatusCode::TOO_MANY_REQUESTS,
+      "Too many login attempts. Please try again later.",
+    )
+      .into_response();
+  }
+
   if let Some(session_id) =
     feed_service.login(&params.username, &params.password).await
   {
-    let cookie_jar = cookie_jar.add(("session_id", session_id));
+    rate_limiter.reset();
+    let cookie_jar = cookie_jar.add(session_cookie(session_id));
     let home_path = relative_path("endpoints");
     (cookie_jar, Redirect::to(&home_path)).into_response()
   } else {
+    rate_limiter.record_failure(now);
+    let cookie_jar = cookie_jar.add(session_cookie_removal());
     let login_path = relative_path("login?bad_auth=1");
-    Redirect::to(&login_path).into_response()
+    (cookie_jar, Redirect::to(&login_path)).into_response()
   }
 }
 

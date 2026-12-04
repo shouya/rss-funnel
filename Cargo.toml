@@ -39,6 +39,7 @@ duration-str = { version = "0.21.0", default-features = false, features = ["serd
 # webserver
 axum = { version = "0.8.9", features = ["json"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
+cookie = "0.18.0"
 tower = "0.5.3"
 tower-http = { version = "0.7.1", features = ["compression-gzip", "cors"] }
 notify = { version = "9.0.0", default-features = false, features = ["macos_kqueue"] }

@@ -337,7 +337,6 @@ mod tests {
       EndpointPrefix::default().endpoint_path("/tech/hn.xml"),
       "/feeds/tech/hn.xml"
     );
-
     let cfg: RootConfig =
       serde_yaml::from_str("endpoint_prefix: /rss/\nendpoints: []\n").unwrap();
     assert_eq!(cfg.endpoint_prefix.stem(), "rss");
@@ -352,6 +351,7 @@ mod tests {
       .is_err()
     );
   }
+
   #[tokio::test]
   async fn relative_source_dispatches_in_process_ignoring_forwarded_headers() {
     let child = EndpointConfig::parse_yaml(
@@ -512,5 +512,131 @@ mod tests {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let body = String::from_utf8(body).unwrap();
     assert!(body.contains("endpoint not defined"));
+  }
+
+  fn auth_config() -> RootConfig {
+    RootConfig {
+      auth: Some(AuthConfig {
+        username: "admin".to_string(),
+        password: "secret".to_string(),
+      }),
+      endpoint_prefix: EndpointPrefix::parse("/feeds").unwrap(),
+      endpoints: vec![scratch_endpoint("/tech/hn.xml")],
+      ..Default::default()
+    }
+  }
+
+  fn login_req(password: &str) -> Request<Body> {
+    Request::builder()
+      .method("POST")
+      .uri("/login")
+      .header("content-type", "application/x-www-form-urlencoded")
+      .body(Body::from(format!("username=admin&password={password}")))
+      .unwrap()
+  }
+
+  #[tokio::test]
+  async fn login_and_logout_set_hardened_session_cookie() {
+    let service = FeedService::from_config(auth_config()).await.unwrap();
+    let mut router = test_server().router(service);
+
+    let resp = router.call(login_req("secret")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let set_cookie = resp
+      .headers()
+      .get(http::header::SET_COOKIE)
+      .unwrap()
+      .to_str()
+      .unwrap()
+      .to_owned();
+    assert!(set_cookie.contains("session_id="));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Lax"));
+    assert!(set_cookie.contains("Path=/"));
+    assert!(set_cookie.contains("Max-Age=604800"));
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
+
+    // GET /logout is rejected; POST /logout without auth cannot revoke session.
+    assert_eq!(
+      get_status(&mut router, "/logout").await,
+      StatusCode::METHOD_NOT_ALLOWED
+    );
+    let req = Request::builder()
+      .method("POST")
+      .uri("/logout")
+      .body(Body::empty())
+      .unwrap();
+    let resp = router.call(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    // Session is still valid on /endpoints and POST /endpoints triggers reload.
+    let req = Request::builder()
+      .method("GET")
+      .uri("/endpoints")
+      .header("cookie", &cookie_pair)
+      .body(Body::empty())
+      .unwrap();
+    assert_eq!(router.call(req).await.unwrap().status(), StatusCode::OK);
+
+    let req = Request::builder()
+      .method("POST")
+      .uri("/endpoints")
+      .header("cookie", &cookie_pair)
+      .body(Body::empty())
+      .unwrap();
+    let (status, body) = get_response(&mut router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+      String::from_utf8(body)
+        .unwrap()
+        .contains("Config reloaded.")
+    );
+
+    // Authenticated POST /logout clears both browser cookie and server session.
+    let req = Request::builder()
+      .method("POST")
+      .uri("/logout")
+      .header("cookie", &cookie_pair)
+      .body(Body::empty())
+      .unwrap();
+    let resp = router.call(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let set_cookie = resp
+      .headers()
+      .get(http::header::SET_COOKIE)
+      .unwrap()
+      .to_str()
+      .unwrap();
+    assert!(set_cookie.contains("session_id="));
+    assert!(set_cookie.contains("Max-Age=0"));
+    assert!(set_cookie.contains("Path=/"));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Lax"));
+
+    // Reusing the revoked session cookie redirects back to login.
+    let req = Request::builder()
+      .method("GET")
+      .uri("/endpoints")
+      .header("cookie", &cookie_pair)
+      .body(Body::empty())
+      .unwrap();
+    assert_eq!(
+      router.call(req).await.unwrap().status(),
+      StatusCode::SEE_OTHER
+    );
+  }
+
+  #[tokio::test]
+  async fn login_rate_limit_is_global() {
+    let service = FeedService::from_config(auth_config()).await.unwrap();
+    let mut router = test_server().router(service);
+
+    for _ in 0..5 {
+      let resp = router.call(login_req("wrong")).await.unwrap();
+      assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    }
+
+    let resp = router.call(login_req("secret")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
   }
 }

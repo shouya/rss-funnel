@@ -68,7 +68,7 @@ pub async fn render_endpoint_page(
         }
         button .button
           name="reload"
-          hx-get=(endpoint_page_path)
+          hx-post=(endpoint_page_path)
           hx-indicator=".loading"
           hx-include=".hx-included"
           hx-target="main"

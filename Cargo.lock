@@ -2767,6 +2767,7 @@ dependencies = [
  "blake3",
  "chrono",
  "clap",
+ "cookie",
  "dom_smoothie",
  "duration-str",
  "ego-tree",
