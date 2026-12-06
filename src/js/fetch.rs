@@ -155,12 +155,16 @@ mod tests {
   use crate::Result;
   use crate::test_utils::fetch_endpoint;
 
+  #[cfg(not(feature = "_test-offline"))]
   #[tokio::test]
   async fn test_fetch() -> Result<()> {
     let config = r#"
       !endpoint
       path: /fetch
       source: fixture:///minimal_rss_20.xml
+      egress:
+        allow_list:
+          - example.com
       filters:
         - modify_post: |
             let x = await fetch("http://example.com");
@@ -169,6 +173,30 @@ mod tests {
     "#;
 
     let _feed = fetch_endpoint(config, "").await;
+
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn test_fetch_denied_by_default_egress() -> Result<()> {
+    let config = r#"
+      !endpoint
+      path: /fetch-denied
+      source: fixture:///minimal_rss_20.xml
+      filters:
+        - modify_post: |
+            try {
+              await fetch("http://127.0.0.1:1/");
+              post.description = "allowed";
+            } catch (e) {
+              post.description = String(e);
+            }
+    "#;
+
+    let mut feed = fetch_endpoint(config, "").await;
+    let posts = feed.take_posts();
+    let desc = posts[0].first_body().unwrap_or("");
+    assert!(desc.contains("egress denied"), "unexpected body: {desc}");
 
     Ok(())
   }

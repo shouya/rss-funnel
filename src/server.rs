@@ -289,6 +289,7 @@ mod tests {
         filters: Default::default(),
         on_the_fly_filters: false,
         client: None,
+        egress: None,
       },
     }
   }

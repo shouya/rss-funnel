@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 use tower::Service;
 use url::Url;
 
-use crate::client::{Client, ClientConfig, EndpointClients};
+use crate::client::{Client, ClientConfig, EgressPolicy, EndpointClients};
 use crate::error::{InEndpoint, InSource, Result, into_http};
 use crate::feed::Feed;
 use crate::filter::{FilterContext, FilterSkip};
@@ -46,6 +46,7 @@ impl EndpointConfig {
         filters: FilterPipelineConfig::default(),
         on_the_fly_filters: true,
         client: None,
+        egress: Some(EgressPolicy::public_only()),
       },
     }
   }
@@ -94,6 +95,8 @@ pub struct EndpointServiceConfig {
   pub on_the_fly_filters: bool,
   #[serde(default)]
   pub client: Option<ClientConfig>,
+  #[serde(default)]
+  pub egress: Option<EgressPolicy>,
 }
 
 // Ideally I would implement this endpoint service to include a
@@ -178,10 +181,11 @@ struct EndpointEnvInner {
 impl EndpointEnv {
   pub(super) fn new(
     client_config: Option<&ClientConfig>,
+    egress: EgressPolicy,
     dispatcher: Option<LocalDispatcher>,
   ) -> Result<Self> {
     let feed_config = client_config.cloned().unwrap_or_default();
-    let clients = EndpointClients::new(feed_config)?;
+    let clients = EndpointClients::new(feed_config, egress)?;
     let inner = Arc::new(EndpointEnvInner {
       clients,
       dispatcher,
@@ -214,7 +218,7 @@ impl EndpointEnv {
 
   #[cfg(test)]
   pub fn for_test() -> Self {
-    Self::new(None, None).unwrap()
+    Self::new(None, EgressPolicy::default(), None).unwrap()
   }
 }
 
@@ -330,7 +334,10 @@ impl EndpointService {
     &self.config
   }
 
-  pub(super) async fn handle(self, mut req: Request) -> Result<Response, Response> {
+  pub(super) async fn handle(
+    self,
+    mut req: Request,
+  ) -> Result<Response, Response> {
     // infallible
     let param: EndpointParam = req.extract_parts().await.unwrap();
     let path = self.path.clone();
@@ -349,10 +356,11 @@ impl EndpointService {
     dispatcher: Option<LocalDispatcher>,
   ) -> Result<Self> {
     let cloned_config = config.clone();
-    let env = EndpointEnv::new(config.client.as_ref(), dispatcher)?;
+    let source = build_source(config.source, config.client.as_ref())?;
+    let egress = build_egress_policy(config.egress.as_ref(), &source);
+    let env = EndpointEnv::new(config.client.as_ref(), egress, dispatcher)?;
     let filter_pipeline = FilterPipeline::from_config(config.filters).await?;
 
-    let source = build_source(config.source, config.client.as_ref())?;
     let on_the_fly_filter = if config.on_the_fly_filters {
       Some(Default::default())
     } else {
@@ -430,15 +438,18 @@ impl EndpointService {
 
   pub async fn update(mut self, config: EndpointServiceConfig) -> Result<Self> {
     let cloned_config = config.clone();
-    if self.config.client != config.client {
-      let dispatcher = self.env.inner.dispatcher.clone();
-      self.env = EndpointEnv::new(config.client.as_ref(), dispatcher)?;
-    }
-
     let source_changed = self.config.source != config.source
       || self.config.client != config.client;
+    let env_changed = source_changed || self.config.egress != config.egress;
+
     if source_changed {
       self.source = build_source(config.source, config.client.as_ref())?;
+    }
+
+    if env_changed {
+      let dispatcher = self.env.inner.dispatcher.clone();
+      let egress = build_egress_policy(config.egress.as_ref(), &self.source);
+      self.env = EndpointEnv::new(config.client.as_ref(), egress, dispatcher)?;
     }
 
     if self.config.filters != config.filters {
@@ -461,4 +472,15 @@ fn build_source(
     .flatten();
   let source = Source::try_from(config)?;
   Ok(source.assume_content_type(assume_content_type))
+}
+
+fn build_egress_policy(
+  config: Option<&EgressPolicy>,
+  source: &Source,
+) -> EgressPolicy {
+  let policy = config.cloned().unwrap_or_default();
+  match source.static_egress_url() {
+    Some(url) => policy.allow_url(&url),
+    None => policy,
+  }
 }

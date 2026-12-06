@@ -105,8 +105,7 @@ impl Templated {
   }
 
   // https://foo.bar/${name}/baz -> https://foo.bar
-  #[expect(unused)]
-  pub fn base(&self) -> Option<String> {
+  pub fn base(&self) -> Option<Url> {
     let mut url = Url::parse(&self.template).ok()?;
     let host = url.host_str()?;
     if VAR_RE.is_match(host) {
@@ -115,7 +114,7 @@ impl Templated {
     url.set_fragment(None);
     url.set_query(None);
     url.set_path("");
-    Some(url.to_string())
+    Some(url)
   }
 
   // used for rendering control
@@ -294,6 +293,13 @@ impl Source {
       Source::FromScratch(_) => None,
     }
   }
+
+  pub fn static_egress_url(&self) -> Option<Url> {
+    match self {
+      Source::Remote(remote) => remote.location.static_egress_url(),
+      Source::Relative(_) | Source::FromScratch(_) => None,
+    }
+  }
 }
 
 impl RemoteSource {
@@ -327,6 +333,14 @@ impl Location {
         let url = template.fill(context.extra_queries())?;
         Ok(Cow::Owned(url))
       }
+    }
+  }
+
+  fn static_egress_url(&self) -> Option<Url> {
+    match self {
+      Location::Dynamic => None,
+      Location::Url(url) => Some(url.clone()),
+      Location::Templated(template) => template.base(),
     }
   }
 }

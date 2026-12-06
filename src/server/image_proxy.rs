@@ -1,17 +1,26 @@
-use std::{hash::Hash, sync::Arc};
+use std::{
+  hash::Hash,
+  num::NonZeroUsize,
+  sync::{Arc, Mutex, PoisonError},
+};
 
 use axum::{
   Extension, Router, body::Body, extract::Query, response::IntoResponse,
 };
 use http::HeaderValue;
+use lru::LruCache;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
 use url::Url;
 
-use crate::util::relative_path;
+use crate::{
+  client::{Client, ClientConfig, EgressDeniedError, EgressPolicy},
+  util::relative_path,
+};
+
+const IMAGE_CLIENT_CACHE_CAP: usize = 8;
 
 lazy_static::lazy_static! {
   static ref SIGN_KEY: Box<[u8]> = init_sign_key();
@@ -29,66 +38,38 @@ pub fn router() -> Router {
   Router::new()
     .route("/image", axum::routing::get(handler))
     .layer(cors)
-    .layer(Extension(CachedClient::default()))
+    .layer(Extension(CachedClient::new()))
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct CachedClient {
-  inner: Arc<RwLock<ClientInner>>,
+  inner: Arc<Mutex<LruCache<Option<String>, Client>>>,
 }
 
 impl CachedClient {
-  async fn get(&self, config: &Config) -> reqwest::Client {
-    if let Some(client) = self.inner.read().await.try_get(config).cloned() {
-      return client;
-    }
-
-    let mut inner = self.inner.write().await;
-    inner.update_and_get(config).clone()
-  }
-}
-
-struct ClientInner {
-  proxy: Option<String>,
-  client: reqwest::Client,
-}
-
-impl Default for ClientInner {
-  fn default() -> Self {
+  fn new() -> Self {
+    let cap = NonZeroUsize::new(IMAGE_CLIENT_CACHE_CAP).unwrap();
     Self {
-      proxy: None,
-      client: crate::client::http_client_builder().build().unwrap(),
-    }
-  }
-}
-
-impl ClientInner {
-  fn from_config(config: &Config) -> Self {
-    let mut client = crate::client::http_client_builder();
-    if let Some(proxy) = &config.proxy {
-      client = client.proxy(reqwest::Proxy::all(proxy).unwrap());
-    }
-    Self {
-      proxy: config.proxy.clone(),
-      client: client.build().unwrap(),
+      inner: Arc::new(Mutex::new(LruCache::new(cap))),
     }
   }
 
-  fn try_get(&self, config: &Config) -> Option<&reqwest::Client> {
-    if config.proxy == self.proxy {
-      return Some(&self.client);
+  fn get(&self, proxy: Option<&str>) -> Result<Client> {
+    let key = proxy.map(str::to_owned);
+    let mut cache = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(client) = cache.get(&key) {
+      return Ok(client.clone());
     }
 
-    None
-  }
-
-  fn update_and_get(&mut self, config: &Config) -> &reqwest::Client {
-    if config.proxy == self.proxy {
-      return &self.client;
-    }
-
-    *self = Self::from_config(config);
-    &self.client
+    let client_config = ClientConfig {
+      proxy: key.clone(),
+      ..Default::default()
+    };
+    let client = client_config
+      .build_standalone(EgressPolicy::public_only())
+      .map_err(Error::Client)?;
+    cache.put(key, client.clone());
+    Ok(client)
   }
 }
 
@@ -110,10 +91,14 @@ struct SignatureQuery {
 pub enum Error {
   #[error("Invalid referer domain: {0}")]
   InvalidRefererDomain(Url),
+  #[error("{0}")]
+  EgressDenied(EgressDeniedError),
   #[error("HTTP error: {0}")]
-  Reqwest(#[from] reqwest::Error),
+  Client(anyhow::Error),
   #[error("User-Agent header contains invalid bytes: {0:?}")]
   UserAgentContainsInvalidBytes(HeaderValue),
+  #[error("Invalid header value: {0}")]
+  InvalidHeaderValue(#[from] reqwest::header::InvalidHeaderValue),
   #[error("URL parse error: {0}")]
   UrlParse(#[from] url::ParseError),
   #[error("Missing signature")]
@@ -124,14 +109,14 @@ pub enum Error {
 
 impl IntoResponse for Error {
   fn into_response(self) -> http::Response<Body> {
-    use Error::{BadSignature, MissingSignature};
+    use Error::{BadSignature, EgressDenied, MissingSignature};
     warn!("{:?}", &self);
 
     match &self {
       MissingSignature => {
         (http::StatusCode::UNAUTHORIZED, self.to_string()).into_response()
       }
-      BadSignature => {
+      BadSignature | EgressDenied(_) => {
         (http::StatusCode::FORBIDDEN, self.to_string()).into_response()
       }
       _ => (http::StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
@@ -154,21 +139,30 @@ async fn handler(
     return Err(Error::BadSignature);
   }
 
-  let client = client.get(&config).await;
-  let mut proxy_req = client.get(&image_url);
+  let client = client.get(config.proxy.as_deref())?;
+  let url = Url::parse(&image_url)?;
+  let mut proxy_req = reqwest::Request::new(reqwest::Method::GET, url);
 
   let user_agent = config.user_agent.unwrap_or_default();
-  let user_agent = user_agent.calc_value(&client_req)?;
-  if let Some(user_agent) = user_agent {
-    proxy_req = proxy_req.header("user-agent", user_agent);
+  if let Some(user_agent) = user_agent.calc_value(&client_req)? {
+    proxy_req
+      .headers_mut()
+      .insert(reqwest::header::USER_AGENT, user_agent.parse()?);
   }
   let referer = config.referer.unwrap_or_default();
-  let referer = referer.calc_value(&image_url)?;
-  if let Some(referer) = referer {
-    proxy_req = proxy_req.header("referer", referer);
+  if let Some(referer) = referer.calc_value(&image_url)? {
+    proxy_req
+      .headers_mut()
+      .insert(reqwest::header::REFERER, referer.parse()?);
   }
 
-  let res = proxy_req.send().await?;
+  let res = client.request_streaming(proxy_req).await.map_err(|err| {
+    if let Some(denied) = err.downcast_ref::<EgressDeniedError>() {
+      Error::EgressDenied(denied.clone())
+    } else {
+      Error::Client(err)
+    }
+  })?;
   let res: http::Response<_> = res.into();
   let (mut parts, mut body) = res.into_parts();
 
@@ -263,6 +257,7 @@ impl Config {
     let sig = signature(self, image_url, &SIGN_KEY);
 
     let mut params = vec![];
+
     if let Some(referer) = &self.referer {
       let referer = match referer {
         Referer::None => "none",
@@ -334,6 +329,7 @@ fn signature(config: &Config, url: &str, key: &[u8]) -> String {
 mod test {
   use super::*;
   use serde_json::json;
+  use tower::ServiceExt;
 
   #[test]
   fn test_parse_config() {
@@ -370,5 +366,16 @@ mod test {
       ..Default::default()
     };
     assert_eq!(parsed, expected);
+  }
+
+  #[tokio::test]
+  async fn image_proxy_denies_local_ips() {
+    let app = router();
+    let query = Config::default().to_query("http://127.0.0.1:1/img.png");
+    let req = http::Request::get(format!("/image?{query}"))
+      .body(Body::empty())
+      .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), http::StatusCode::FORBIDDEN);
   }
 }

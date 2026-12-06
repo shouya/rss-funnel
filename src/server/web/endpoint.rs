@@ -261,6 +261,17 @@ fn render_config_fragment(
       }
     }
 
+    @if let Some(egress) = &config.egress {
+      section {
+        header { b { "Egress policy:" } }
+        @if let Ok(yaml) = egress.to_yaml() {
+          div .client-config {
+            pre { code .language-yaml { (yaml) } }
+          }
+        }
+      }
+    }
+
     @let filters = &config.filters;
     @if filters.is_empty() {
       "No filters"

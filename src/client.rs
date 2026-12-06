@@ -1,4 +1,5 @@
 mod cache;
+mod egress;
 
 use std::{
   num::NonZeroUsize,
@@ -17,6 +18,8 @@ use crate::error::Result;
 
 pub use self::cache::Response;
 use self::cache::ResponseCache;
+
+pub use self::egress::{EgressDeniedError, EgressPolicy};
 
 const RESPONSE_CACHE_SIZE: usize = 200;
 const CUSTOM_CLIENT_CACHE_CAP: usize = 8;
@@ -124,6 +127,8 @@ impl ClientConfig {
 
     if let Some(proxy) = &self.proxy {
       builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    } else {
+      builder = builder.no_proxy();
     }
 
     Ok(builder)
@@ -140,14 +145,28 @@ impl ClientConfig {
     Ok(())
   }
 
-  fn build(&self, cache: Arc<ResponseCache>) -> Result<Client> {
-    let client = self.to_builder()?.build()?;
+  fn build(
+    &self,
+    cache: Arc<ResponseCache>,
+    policy: Arc<EgressPolicy>,
+  ) -> Result<Client> {
+    let client = self
+      .to_builder()?
+      .dns_resolver(policy.dns_resolver(self.proxy.as_deref()))
+      .redirect(policy.redirect_policy())
+      .build()?;
     let inner = Arc::new(ClientInner {
       client,
       cache,
+      policy,
       cache_ttl: self.cache_ttl,
     });
     Ok(Client { inner })
+  }
+
+  pub fn build_standalone(&self, policy: EgressPolicy) -> Result<Client> {
+    let cache = ResponseCache::new(1, Duration::ZERO);
+    self.build(Arc::new(cache), Arc::new(policy))
   }
 
   pub fn deprecated_assume_content_type(&self) -> Result<Option<Mime>> {
@@ -168,6 +187,7 @@ impl ClientConfig {
 // All clients of one endpoint share one response cache.
 pub struct EndpointClients {
   cache: Arc<ResponseCache>,
+  policy: Arc<EgressPolicy>,
   feed_config: ClientConfig,
   feed: OnceLock<Client>,
   master: OnceLock<Client>,
@@ -175,12 +195,13 @@ pub struct EndpointClients {
 }
 
 impl EndpointClients {
-  pub fn new(feed_config: ClientConfig) -> Result<Self> {
+  pub fn new(feed_config: ClientConfig, policy: EgressPolicy) -> Result<Self> {
     feed_config.validate()?;
     let cache = ResponseCache::new(RESPONSE_CACHE_SIZE, Duration::ZERO);
     let custom_cap = NonZeroUsize::new(CUSTOM_CLIENT_CACHE_CAP).unwrap();
     Ok(Self {
       cache: Arc::new(cache),
+      policy: Arc::new(policy),
       feed_config,
       feed: OnceLock::new(),
       master: OnceLock::new(),
@@ -191,7 +212,7 @@ impl EndpointClients {
   pub fn client(&self) -> Client {
     let master = self.master.get_or_init(|| {
       ClientConfig::default()
-        .build(self.cache.clone())
+        .build(self.cache.clone(), self.policy.clone())
         .expect("default client config is valid")
     });
     master.clone()
@@ -201,7 +222,7 @@ impl EndpointClients {
     let feed = self.feed.get_or_init(|| {
       self
         .feed_config
-        .build(self.cache.clone())
+        .build(self.cache.clone(), self.policy.clone())
         .expect("feed client config is validated in EndpointClients::new")
     });
     feed.clone()
@@ -214,7 +235,7 @@ impl EndpointClients {
       return Ok(client.clone());
     }
 
-    let client = config.build(self.cache.clone())?;
+    let client = config.build(self.cache.clone(), self.policy.clone())?;
     clients.put(config.clone(), client.clone());
     Ok(client)
   }
@@ -229,6 +250,7 @@ pub struct Client {
 struct ClientInner {
   client: reqwest::Client,
   cache: Arc<ResponseCache>,
+  policy: Arc<EgressPolicy>,
   cache_ttl: Option<Duration>,
 }
 
@@ -265,14 +287,46 @@ impl Client {
   }
 
   pub async fn request(&self, req: reqwest::Request) -> Result<Response> {
-    let resp = self.inner.client.execute(req).await?;
+    let resp = self.request_streaming(req).await?;
     Response::from_reqwest_resp(resp).await
+  }
+
+  pub async fn request_streaming(
+    &self,
+    req: reqwest::Request,
+  ) -> Result<reqwest::Response> {
+    if let Err(denied) = self.inner.policy.check_url(req.url()) {
+      warn!("{denied}");
+      return Err(denied.into());
+    }
+
+    match self.inner.client.execute(req).await {
+      Ok(resp) => Ok(resp),
+      Err(err) if let Some(denied) = extract_egress_error(&err) => {
+        warn!("{denied}");
+        Err(denied.into())
+      }
+      Err(err) => Err(err.into()),
+    }
   }
 
   #[cfg(test)]
   pub fn insert(&self, url: Url, resp: Response, ttl: Duration) {
     self.inner.cache.insert_with_ttl(url, resp, ttl);
   }
+}
+
+fn extract_egress_error(
+  err: &(dyn std::error::Error + 'static),
+) -> Option<EgressDeniedError> {
+  let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+  while let Some(cause) = current {
+    if let Some(denied) = cause.downcast_ref::<EgressDeniedError>() {
+      return Some(denied.clone());
+    }
+    current = cause.source();
+  }
+  None
 }
 
 #[cfg(test)]
@@ -294,7 +348,8 @@ mod tests {
       cache_ttl: Some(Duration::from_secs(1)),
       ..Default::default()
     };
-    let client = EndpointClients::new(config).unwrap().feed_client();
+    let policy = EgressPolicy::public_only();
+    let client = EndpointClients::new(config, policy).unwrap().feed_client();
     let url = Url::parse("http://example.com").unwrap();
     let expected = response(&url, "foo");
 
@@ -316,7 +371,8 @@ mod tests {
       cache_ttl: Some(Duration::from_secs(60)),
       ..Default::default()
     };
-    let clients = EndpointClients::new(feed_config).unwrap();
+    let policy = EgressPolicy::public_only();
+    let clients = EndpointClients::new(feed_config, policy).unwrap();
     let feed_client = clients.feed_client();
     let master = clients.client();
     let custom = clients
@@ -350,7 +406,75 @@ mod tests {
       assume_content_type: Some("not a mime".to_string()),
       ..Default::default()
     };
-    assert!(EndpointClients::new(config).is_err());
+    let policy = EgressPolicy::public_only();
+    assert!(EndpointClients::new(config, policy).is_err());
+  }
+
+  #[tokio::test]
+  async fn test_client_blocks_redirect_to_disallowed_target() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+      for location in [
+        "http://93.184.216.34/x",
+        "http://169.254.169.254/latest/meta-data/",
+      ] {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let resp = format!(
+          "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+        );
+        let _ = socket.write_all(resp.as_bytes()).await;
+      }
+    });
+
+    let policy = EgressPolicy::default().allow("127.0.0.1".parse().unwrap());
+    let client = ClientConfig::default().build_standalone(policy).unwrap();
+
+    let url = Url::parse(&format!("http://{addr}/start")).unwrap();
+    let err = client
+      .cached_get(&url, Duration::from_secs(1))
+      .await
+      .err()
+      .unwrap();
+    assert!(matches!(
+      err.downcast_ref::<EgressDeniedError>(),
+      Some(EgressDeniedError::HostNotAllowed { .. })
+    ));
+
+    let err = client
+      .cached_get(&url, Duration::from_secs(1))
+      .await
+      .err()
+      .unwrap();
+    assert!(matches!(
+      err.downcast_ref::<EgressDeniedError>(),
+      Some(EgressDeniedError::LocalIp { .. })
+    ));
+
+    server.await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn test_client_blocks_dns_resolution_to_local_ip() {
+    let policy = EgressPolicy::default().allow("localhost".parse().unwrap());
+    let client = ClientConfig::default().build_standalone(policy).unwrap();
+
+    let url = Url::parse("http://localhost:1/secret").unwrap();
+    let err = client
+      .cached_get(&url, Duration::from_secs(1))
+      .await
+      .err()
+      .unwrap();
+    assert!(matches!(
+      err.downcast_ref::<EgressDeniedError>(),
+      Some(EgressDeniedError::LocalIp { .. })
+    ));
   }
 
   #[cfg(not(feature = "_test-offline"))]
@@ -359,10 +483,11 @@ mod tests {
   #[cfg(not(feature = "_test-offline"))]
   #[tokio::test]
   async fn test_client() {
-    let client = EndpointClients::new(ClientConfig::default())
+    let url = Url::parse(YT_SCISHOW_FEED_URL).unwrap();
+    let policy = EgressPolicy::default().allow_url(&url);
+    let client = EndpointClients::new(ClientConfig::default(), policy)
       .unwrap()
       .client();
-    let url = Url::parse(YT_SCISHOW_FEED_URL).unwrap();
     let resp = client
       .cached_get(&url, Duration::from_secs(1))
       .await
