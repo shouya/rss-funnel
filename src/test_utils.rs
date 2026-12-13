@@ -6,9 +6,10 @@ use serde::Serialize;
 use tower::Service;
 
 use crate::{
+  cli::RootConfig,
   feed::Feed,
   filter::{FeedFilterConfig, FilterConfig},
-  server::EndpointConfig,
+  server::{EndpointConfig, FeedService},
 };
 
 pub fn assert_filter_parse<T>(config: &str, expected: T)
@@ -40,10 +41,18 @@ const VALID_CONTENT_TYPES: [&str; 4] = [
 pub async fn fetch_endpoint(config: &str, query: &str) -> Feed {
   let endpoint_config =
     EndpointConfig::parse_yaml(config).expect("failed to parse config");
-  let mut endpoint_service = endpoint_config
-    .build()
+  let path = endpoint_config.path_sans_slash().to_owned();
+  let root_config = RootConfig {
+    endpoints: vec![endpoint_config],
+    ..Default::default()
+  };
+  let feed_service = FeedService::from_config(root_config)
     .await
     .expect("failed to create service");
+  let mut endpoint_service = feed_service
+    .get_endpoint(&path)
+    .await
+    .expect("endpoint not found");
 
   let http_req = Request::get(format!("/endpoint?{query}"))
     .body(axum::body::Body::empty())

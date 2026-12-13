@@ -100,11 +100,6 @@ impl FilterContext {
     }
   }
 
-  #[cfg(test)]
-  pub fn for_test() -> Self {
-    Self::new(EndpointEnv::for_test(), &EndpointParam::default(), Vec::new())
-  }
-
   pub fn extra_queries(&self) -> &HashMap<String, String> {
     &self.extra_queries
   }
@@ -123,6 +118,10 @@ impl FilterContext {
 
   pub fn custom_client(&self, config: &ClientConfig) -> Result<Client> {
     self.env.custom_client(config)
+  }
+
+  pub(crate) fn env(&self) -> &EndpointEnv {
+    &self.env
   }
 
   pub async fn fetch_relative(&self, raw_path: &str) -> Result<Feed> {
@@ -178,7 +177,7 @@ pub trait FeedFilter {
 pub trait FeedFilterConfig {
   type Filter: FeedFilter;
 
-  async fn build(self) -> Result<Self::Filter>;
+  async fn build(self, env: &EndpointEnv) -> Result<Self::Filter>;
 }
 
 #[derive(Clone)]
@@ -260,10 +259,10 @@ macro_rules! define_filters {
         Ok(dummy.config)
       }
 
-      pub async fn build(self) -> Result<BoxedFilter> {
+      pub async fn build(self, env: &EndpointEnv) -> Result<BoxedFilter> {
         match self {
           $(FilterConfig::$variant(config) => {
-            let filter = config.build().await?;
+            let filter = config.build(env).await?;
             Ok(BoxedFilter::from(filter))
           })*
         }

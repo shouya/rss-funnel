@@ -16,6 +16,7 @@ use tracing::{info, warn};
 
 use crate::cli::RootConfig;
 use crate::error::{ConfigError, Result};
+use crate::js::{JsConfig, ResolvedJsConfig};
 
 use super::{
   EndpointConfig, EndpointPrefix,
@@ -49,6 +50,7 @@ struct Inner {
   config_path: Option<PathBuf>,
   config_error: Option<ConfigError>,
   root_config: Arc<RootConfig>,
+  js: Arc<ResolvedJsConfig>,
   // maps path to service
   endpoints: HashMap<String, EndpointService>,
 }
@@ -79,11 +81,20 @@ impl FeedService {
     config_path: Option<&std::path::Path>,
   ) -> Result<Self> {
     let endpoint_prefix = root_config.endpoint_prefix.clone();
+    let js = Arc::new(
+      root_config
+        .js
+        .as_ref()
+        .map(JsConfig::resolve)
+        .transpose()?
+        .unwrap_or_default(),
+    );
     let endpoint_configs = root_config.endpoints.clone();
     let inner = Arc::new(RwLock::new(Inner {
       config_path: config_path.map(PathBuf::from),
       config_error: None,
       root_config: Arc::new(root_config),
+      js: js.clone(),
       endpoints: HashMap::new(),
     }));
     let dispatcher = LocalDispatcher::new(WeakFeedService(Arc::downgrade(&inner)));
@@ -92,7 +103,7 @@ impl FeedService {
     for endpoint_config in endpoint_configs {
       let path = endpoint_config.path_sans_slash().to_owned();
       let endpoint_service = endpoint_config
-        .build_with_dispatcher(dispatcher.clone())
+        .build_with_dispatcher(dispatcher.clone(), js.clone())
         .await?;
       info!("loaded endpoint: {}", endpoint_prefix.endpoint_path(&path));
       if endpoints.contains_key(&path) {
@@ -145,7 +156,20 @@ impl FeedService {
       }
       Ok(feed_defn) => feed_defn,
     };
+    let js_changed = inner.root_config.js != feed_defn.js;
+    let new_js_config = if js_changed {
+      match feed_defn.js.as_ref().map(JsConfig::resolve).transpose() {
+        Err(e) => {
+          inner.config_error = Some(ConfigError(e));
+          return false;
+        }
+        Ok(config) => Some(Arc::new(config.unwrap_or_default())),
+      }
+    } else {
+      None
+    };
 
+    let js = new_js_config.clone().unwrap_or_else(|| inner.js.clone());
     let dispatcher =
       LocalDispatcher::new(WeakFeedService(Arc::downgrade(&self.inner)));
     let mut endpoints = HashMap::new();
@@ -158,7 +182,11 @@ impl FeedService {
       }
 
       let config = endpoint_config.clone();
-      let endpoint = load_endpoint(&mut inner, &path, config, &dispatcher).await;
+      let endpoint = if js_changed {
+        config.build_with_dispatcher(dispatcher.clone(), js.clone()).await
+      } else {
+        load_endpoint(&mut inner, &path, config, &dispatcher, &js).await
+      };
 
       match endpoint {
         Ok(endpoint) => {
@@ -175,6 +203,9 @@ impl FeedService {
       warn!("endpoint_prefix updated, please restart to take effect");
     }
 
+    if let Some(new_js_config) = new_js_config {
+      inner.js = new_js_config;
+    }
     inner.root_config = Arc::new(feed_defn);
     inner.endpoints = endpoints;
     true
@@ -207,6 +238,7 @@ async fn load_endpoint(
   path: &str,
   config: EndpointConfig,
   dispatcher: &LocalDispatcher,
+  js: &Arc<ResolvedJsConfig>,
 ) -> Result<EndpointService> {
   match inner.endpoints.remove(path) {
     Some(endpoint) => {
@@ -217,6 +249,10 @@ async fn load_endpoint(
         Ok(endpoint)
       }
     }
-    None => config.build_with_dispatcher(dispatcher.clone()).await,
+    None => {
+      config
+        .build_with_dispatcher(dispatcher.clone(), js.clone())
+        .await
+    }
   }
 }

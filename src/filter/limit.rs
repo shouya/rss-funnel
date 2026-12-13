@@ -34,7 +34,10 @@ pub struct Limit {
 impl FeedFilterConfig for LimitConfig {
   type Filter = Limit;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    _env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     Ok(Limit { config: self })
   }
 }

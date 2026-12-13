@@ -20,6 +20,7 @@ use crate::error::{InEndpoint, InSource, Result, into_http};
 use crate::feed::Feed;
 use crate::filter::{FilterContext, FilterSkip};
 use crate::filter_pipeline::{FilterPipeline, FilterPipelineConfig};
+use crate::js::ResolvedJsConfig;
 use crate::otf_filter::{OnTheFlyFilter, OnTheFlyFilterQuery};
 use crate::source::{Source, SourceConfig};
 
@@ -60,24 +61,14 @@ impl EndpointConfig {
     Ok(serde_yaml::from_str(yaml)?)
   }
 
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub async fn build(self) -> Result<EndpointService> {
-    EndpointService::from_config(self.config, self.path.clone(), None)
-      .await
-      .context(InEndpoint(self.path))
-  }
-
   pub(super) async fn build_with_dispatcher(
     self,
     dispatcher: LocalDispatcher,
+    js: Arc<ResolvedJsConfig>,
   ) -> Result<EndpointService> {
-    EndpointService::from_config(
-      self.config,
-      self.path.clone(),
-      Some(dispatcher),
-    )
-    .await
-    .context(InEndpoint(self.path))
+    EndpointService::from_config(self.config, self.path.clone(), dispatcher, js)
+      .await
+      .context(InEndpoint(self.path))
   }
 
   pub(crate) fn source(&self) -> &SourceConfig {
@@ -115,13 +106,13 @@ pub struct EndpointService {
   env: EndpointEnv,
   source: Source,
   on_the_fly_filter: Option<Arc<Mutex<OnTheFlyFilter>>>,
-  filter_pipeline: Arc<FilterPipeline>,
+  filter_pipeline: FilterPipeline,
 }
 
 const MAX_RELATIVE_DEPTH: usize = 16;
 
 #[derive(Clone)]
-pub(super) struct LocalDispatcher {
+pub(crate) struct LocalDispatcher {
   service: WeakFeedService,
 }
 
@@ -175,20 +166,23 @@ pub struct EndpointEnv {
 
 struct EndpointEnvInner {
   clients: EndpointClients,
-  dispatcher: Option<LocalDispatcher>,
+  dispatcher: LocalDispatcher,
+  js: Arc<ResolvedJsConfig>,
 }
 
 impl EndpointEnv {
   pub(super) fn new(
     client_config: Option<&ClientConfig>,
     egress: EgressPolicy,
-    dispatcher: Option<LocalDispatcher>,
+    dispatcher: LocalDispatcher,
+    js: Arc<ResolvedJsConfig>,
   ) -> Result<Self> {
     let feed_config = client_config.cloned().unwrap_or_default();
     let clients = EndpointClients::new(feed_config, egress)?;
     let inner = Arc::new(EndpointEnvInner {
       clients,
       dispatcher,
+      js,
     });
     Ok(Self { inner })
   }
@@ -205,20 +199,16 @@ impl EndpointEnv {
     self.inner.clients.custom_client(config)
   }
 
+  pub(crate) fn js_config(&self) -> &ResolvedJsConfig {
+    &self.inner.js
+  }
+
   pub async fn fetch_relative(
     &self,
     raw_path: &str,
     call_stack: &[Arc<str>],
   ) -> Result<Feed> {
-    let Some(dispatcher) = &self.inner.dispatcher else {
-      anyhow::bail!("local endpoint dispatcher not available");
-    };
-    dispatcher.fetch(raw_path, call_stack).await
-  }
-
-  #[cfg(test)]
-  pub fn for_test() -> Self {
-    Self::new(None, EgressPolicy::default(), None).unwrap()
+    self.inner.dispatcher.fetch(raw_path, call_stack).await
   }
 }
 
@@ -353,13 +343,16 @@ impl EndpointService {
   pub(super) async fn from_config(
     config: EndpointServiceConfig,
     path: Arc<str>,
-    dispatcher: Option<LocalDispatcher>,
+    dispatcher: LocalDispatcher,
+    js: Arc<ResolvedJsConfig>,
   ) -> Result<Self> {
     let cloned_config = config.clone();
     let source = build_source(config.source, config.client.as_ref())?;
     let egress = build_egress_policy(config.egress.as_ref(), &source);
-    let env = EndpointEnv::new(config.client.as_ref(), egress, dispatcher)?;
-    let filter_pipeline = FilterPipeline::from_config(config.filters).await?;
+    let env =
+      EndpointEnv::new(config.client.as_ref(), egress, dispatcher, js)?;
+    let filter_pipeline =
+      FilterPipeline::from_config(config.filters, &env).await?;
 
     let on_the_fly_filter = if config.on_the_fly_filters {
       Some(Default::default())
@@ -373,7 +366,7 @@ impl EndpointService {
       env,
       source,
       on_the_fly_filter,
-      filter_pipeline: Arc::new(filter_pipeline),
+      filter_pipeline,
     })
   }
 
@@ -437,26 +430,33 @@ impl EndpointService {
   }
 
   pub async fn update(mut self, config: EndpointServiceConfig) -> Result<Self> {
-    let cloned_config = config.clone();
     let source_changed = self.config.source != config.source
       || self.config.client != config.client;
     let env_changed = source_changed || self.config.egress != config.egress;
+    let filter_changed = self.config.filters != config.filters;
 
     if source_changed {
-      self.source = build_source(config.source, config.client.as_ref())?;
+      self.source =
+        build_source(config.source.clone(), config.client.as_ref())?;
     }
 
     if env_changed {
       let dispatcher = self.env.inner.dispatcher.clone();
+      let js = self.env.inner.js.clone();
       let egress = build_egress_policy(config.egress.as_ref(), &self.source);
-      self.env = EndpointEnv::new(config.client.as_ref(), egress, dispatcher)?;
+      self.env =
+        EndpointEnv::new(config.client.as_ref(), egress, dispatcher, js)?;
+      self.filter_pipeline =
+        FilterPipeline::from_config(config.filters.clone(), &self.env).await?;
+    } else if filter_changed {
+      // cheap update without losing the cache
+      self
+        .filter_pipeline
+        .update(config.filters.clone(), &self.env)
+        .await?;
     }
 
-    if self.config.filters != config.filters {
-      self.filter_pipeline.update(config.filters).await?;
-    }
-
-    self.config = cloned_config;
+    self.config = config;
 
     Ok(self)
   }

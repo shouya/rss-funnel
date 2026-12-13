@@ -94,7 +94,10 @@ pub struct JsonToFeedFilter {
 impl FeedFilterConfig for JsonToFeedConfig {
   type Filter = JsonToFeedFilter;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    _env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     let JsonToFeedConfig {
       url,
       items,
@@ -514,45 +517,40 @@ fn select_field<'a>(
 
 #[cfg(test)]
 mod tests {
-  use super::*;
-
-  use crate::feed::FeedFormat;
-  use crate::source::FromScratch;
+  use crate::test_utils::fetch_endpoint;
 
   #[tokio::test]
   async fn maps_fixture_into_feed() {
-    let yaml = r#"
-url: "fixture:///json/news.json?content_type=application/json"
-items: "$.items[*]"
-feed:
-  title: "$.meta.title"
-  link: "$.meta.home"
-  description: "$.meta.description"
-map:
-  title: "$.title"
-  link: "$.url"
-  guid: "$.id"
-  description: "$.summary"
-  content_html: "$.html"
-  author: "$.author.name"
-  categories: "$.tags[*]"
-  pub_date: "$.published_at"
-  enclosure_url: "$.enclosure.url"
-  enclosure_type: "$.enclosure.type"
+    let config = r#"
+!endpoint
+path: /feed.xml
+source:
+  format: rss
+  title: "JSON feed"
+  link: "https://example.com"
+  description: "placeholder"
+filters:
+  - json_to_feed:
+      url: "fixture:///json/news.json?content_type=application/json"
+      items: "$.items[*]"
+      feed:
+        title: "$.meta.title"
+        link: "$.meta.home"
+        description: "$.meta.description"
+      map:
+        title: "$.title"
+        link: "$.url"
+        guid: "$.id"
+        description: "$.summary"
+        content_html: "$.html"
+        author: "$.author.name"
+        categories: "$.tags[*]"
+        pub_date: "$.published_at"
+        enclosure_url: "$.enclosure.url"
+        enclosure_type: "$.enclosure.type"
 "#;
 
-    let config: JsonToFeedConfig = serde_yaml::from_str(yaml).unwrap();
-    let filter = config.build().await.unwrap();
-
-    let feed = Feed::from(&FromScratch {
-      format: FeedFormat::Rss,
-      title: "JSON feed".into(),
-      link: Some("https://example.com".into()),
-      description: Some("placeholder".into()),
-    });
-
-    let mut ctx = FilterContext::for_test();
-    let feed = filter.run(&mut ctx, feed).await.unwrap();
+    let feed = fetch_endpoint(config, "").await;
 
     let channel: rss::Channel = feed.try_into().unwrap();
 

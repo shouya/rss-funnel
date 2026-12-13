@@ -1,5 +1,6 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
@@ -8,6 +9,7 @@ use crate::{
   feed::Feed,
   filter::{BoxedFilter, FeedFilter, FilterConfig, FilterContext},
   filter_cache::FilterCache,
+  server::EndpointEnv,
 };
 
 #[derive(
@@ -34,8 +36,9 @@ impl FilterPipelineConfig {
   }
 }
 
+#[derive(Clone)]
 pub struct FilterPipeline {
-  inner: RwLock<FilterPipelineInner>,
+  inner: Arc<RwLock<FilterPipelineInner>>,
 }
 
 struct FilterPipelineInner {
@@ -50,10 +53,14 @@ struct CachedFilter {
 }
 
 impl CachedFilter {
-  async fn from_config(config: FilterConfig, position: usize) -> Result<Self> {
+  async fn from_config(
+    config: FilterConfig,
+    position: usize,
+    env: &EndpointEnv,
+  ) -> Result<Self> {
     let filter = config
       .clone()
-      .build()
+      .build(env)
       .await
       .with_context(|| InFilterConfig(position, config.name().to_string()))?;
     let cache = FilterCache::new();
@@ -84,11 +91,13 @@ impl From<Vec<CachedFilter>> for FilterPipelineInner {
 }
 
 impl FilterPipeline {
-  pub async fn from_config(config: FilterPipelineConfig) -> Result<Self> {
-    let inner = FilterPipelineInner::from_config(config).await?;
-    Ok(Self {
-      inner: RwLock::new(inner),
-    })
+  pub async fn from_config(
+    config: FilterPipelineConfig,
+    env: &EndpointEnv,
+  ) -> Result<Self> {
+    let inner = FilterPipelineInner::from_config(config, env).await?;
+    let inner = Arc::new(RwLock::new(inner));
+    Ok(Self { inner })
   }
 
   pub async fn run(
@@ -100,33 +109,50 @@ impl FilterPipeline {
     inner.run(context, feed).await
   }
 
-  pub async fn update(&self, config: FilterPipelineConfig) -> Result<()> {
-    let mut inner = self.inner.write().await;
-
-    for (i, filter_config) in config.filter_configs.into_iter().enumerate() {
-      inner.replace_or_build(i, filter_config).await?;
-    }
-
-    Ok(())
+  pub async fn update(
+    &self,
+    config: FilterPipelineConfig,
+    env: &EndpointEnv,
+  ) -> Result<()> {
+    self.inner.write().await.update(config, env).await
   }
 }
 
 impl FilterPipelineInner {
-  async fn from_config(config: FilterPipelineConfig) -> Result<Self> {
+  async fn from_config(
+    config: FilterPipelineConfig,
+    env: &EndpointEnv,
+  ) -> Result<Self> {
     let mut filters = Vec::new();
 
     for (i, filter_config) in config.filter_configs.into_iter().enumerate() {
-      let filter = CachedFilter::from_config(filter_config, i).await?;
+      let filter = CachedFilter::from_config(filter_config, i, env).await?;
       filters.push(filter);
     }
 
     Ok(Self { filters })
   }
 
+  async fn update(
+    &mut self,
+    config: FilterPipelineConfig,
+    env: &EndpointEnv,
+  ) -> Result<()> {
+    let len = config.filter_configs.len();
+
+    for (i, filter_config) in config.filter_configs.into_iter().enumerate() {
+      self.replace_or_build(i, filter_config, env).await?;
+    }
+    self.filters.truncate(len);
+
+    Ok(())
+  }
+
   async fn replace_or_build(
     &mut self,
     position: usize,
     config: FilterConfig,
+    env: &EndpointEnv,
   ) -> Result<()> {
     if self.filters.get(position).map(|x| &x.config) == Some(&config) {
       debug!("using cached filter: {}", config.name());
@@ -134,7 +160,7 @@ impl FilterPipelineInner {
     }
 
     info!("rebuilding filter: {}", config.name());
-    let filter = CachedFilter::from_config(config, position).await?;
+    let filter = CachedFilter::from_config(config, position, env).await?;
 
     if self.filters.len() >= position {
       self.filters.truncate(position);

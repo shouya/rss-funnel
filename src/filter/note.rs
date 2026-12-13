@@ -15,7 +15,10 @@ pub struct NoteFilterConfig {
 impl FeedFilterConfig for NoteFilterConfig {
   type Filter = NoteFilter;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    _env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     Ok(NoteFilter)
   }
 }

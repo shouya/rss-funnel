@@ -31,7 +31,10 @@ pub struct Magnet {
 impl FeedFilterConfig for MagnetConfig {
   type Filter = Magnet;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    _env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     Ok(Magnet { config: self })
   }
 }

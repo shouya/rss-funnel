@@ -24,12 +24,8 @@ pub use self::egress::{EgressDeniedError, EgressPolicy};
 const RESPONSE_CACHE_SIZE: usize = 200;
 const CUSTOM_CLIENT_CACHE_CAP: usize = 8;
 
-pub fn http_client_builder() -> reqwest::ClientBuilder {
+fn http_client_builder() -> reqwest::ClientBuilder {
   reqwest::Client::builder().tls_certs_only(bundled_root_certs())
-}
-
-pub fn blocking_http_client_builder() -> reqwest::blocking::ClientBuilder {
-  reqwest::blocking::Client::builder().tls_certs_only(bundled_root_certs())
 }
 
 fn bundled_root_certs() -> impl Iterator<Item = reqwest::Certificate> {

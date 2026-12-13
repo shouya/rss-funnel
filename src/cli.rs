@@ -7,6 +7,7 @@ use url::Url;
 
 use crate::{
   error::Result,
+  js::JsConfig,
   server::{self, EndpointConfig, EndpointPrefix, FeedService, ServerConfig},
   util::relative_path,
 };
@@ -82,6 +83,8 @@ pub struct RootConfig {
   pub auth: Option<AuthConfig>,
   #[serde(default, skip_serializing_if = "EndpointPrefix::is_unset")]
   pub endpoint_prefix: EndpointPrefix,
+  #[serde(default)]
+  pub js: Option<JsConfig>,
   pub endpoints: Vec<EndpointConfig>,
 }
 

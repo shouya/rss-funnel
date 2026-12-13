@@ -14,7 +14,10 @@ pub struct InjectCssConfig {
 impl FeedFilterConfig for InjectCssConfig {
   type Filter = InjectCss;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    _env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     Ok(InjectCss { css: self.css })
   }
 }

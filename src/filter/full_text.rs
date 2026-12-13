@@ -46,7 +46,10 @@ pub struct FullTextFilter {
 impl FeedFilterConfig for FullTextConfig {
   type Filter = FullTextFilter;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     if let Some(client) = &self.client {
       client.validate()?;
     }
@@ -56,7 +59,7 @@ impl FeedFilterConfig for FullTextConfig {
     let keep_guid = self.keep_guid.unwrap_or(false);
     let keep_element = match self.keep_element {
       None => None,
-      Some(c) => Some(c.build().await?),
+      Some(c) => Some(c.build(env).await?),
     };
 
     Ok(FullTextFilter {

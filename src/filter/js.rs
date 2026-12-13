@@ -73,11 +73,14 @@ const MODIFY_POSTS_CODE: &str = r"
 impl FeedFilterConfig for JsConfig {
   type Filter = JsFilter;
 
-  async fn build(self) -> Result<Self::Filter> {
-    let runtime = Runtime::new().await?;
+  async fn build(
+    self,
+    env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
+    let runtime = Runtime::from_config(env.js_config()).await?;
+    runtime.set_http_client(env.client()).await?;
     let () = runtime.eval(&self.code).await?;
     let () = runtime.eval(MODIFY_POSTS_CODE).await?;
-
     Ok(Self::Filter { runtime })
   }
 }
@@ -86,7 +89,10 @@ impl FeedFilterConfig for JsConfig {
 impl FeedFilterConfig for ModifyPostConfig {
   type Filter = JsFilter;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     let code = format!(
       "async function modify_post(feed, post) {{
         const retval = await (async function(){{ {} }})();
@@ -95,7 +101,7 @@ impl FeedFilterConfig for ModifyPostConfig {
       }}",
       self.code
     );
-    JsConfig { code }.build().await
+    JsConfig { code }.build(env).await
   }
 }
 
@@ -103,7 +109,10 @@ impl FeedFilterConfig for ModifyPostConfig {
 impl FeedFilterConfig for ModifyFeedConfig {
   type Filter = JsFilter;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     let code = format!(
       "async function modify_feed(feed) {{
          await (async function(){{ {}; }})();
@@ -111,7 +120,7 @@ impl FeedFilterConfig for ModifyFeedConfig {
        }}",
       self.code
     );
-    JsConfig { code }.build().await
+    JsConfig { code }.build(env).await
   }
 }
 
@@ -178,7 +187,6 @@ impl JsFilter {
 #[async_trait::async_trait]
 impl FeedFilter for JsFilter {
   async fn run(&self, ctx: &mut FilterContext, mut feed: Feed) -> Result<Feed> {
-    self.runtime.set_http_client(ctx.client()).await?;
     self.modify_feed(&mut feed).await?;
     self.modify_posts(&mut feed).await?;
 

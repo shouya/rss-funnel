@@ -7,6 +7,7 @@ use crate::{
   feed::Feed,
   filter::{FilterConfig, FilterContext},
   filter_pipeline::{FilterPipeline, FilterPipelineConfig},
+  server::EndpointEnv,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,13 +49,14 @@ impl OnTheFlyFilter {
   async fn update(
     &mut self,
     query: OnTheFlyFilterQuery,
+    env: &EndpointEnv,
   ) -> Result<&FilterPipeline> {
     if self.cache.as_ref().is_some_and(|c| c.query == query) {
       return Ok(&self.cache.as_ref().unwrap().pipeline);
     }
 
     let pipeline_config = parse_pipeline_config(&query)?;
-    let pipeline = FilterPipeline::from_config(pipeline_config).await?;
+    let pipeline = FilterPipeline::from_config(pipeline_config, env).await?;
 
     self.cache = Some(FilterPipelineCache { query, pipeline });
 
@@ -67,7 +69,7 @@ impl OnTheFlyFilter {
     context: &mut FilterContext,
     feed: Feed,
   ) -> Result<Feed> {
-    let pipeline = self.update(query).await?;
+    let pipeline = self.update(query, context.env()).await?;
     pipeline.run(context, feed).await
   }
 }

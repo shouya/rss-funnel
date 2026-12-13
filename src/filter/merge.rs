@@ -65,7 +65,10 @@ impl From<MergeConfig> for MergeFullConfig {
 impl FeedFilterConfig for MergeConfig {
   type Filter = Merge;
 
-  async fn build(self) -> Result<Self::Filter> {
+  async fn build(
+    self,
+    env: &super::EndpointEnv,
+  ) -> Result<Self::Filter> {
     let MergeFullConfig {
       client,
       filters,
@@ -81,7 +84,8 @@ impl FeedFilterConfig for MergeConfig {
       client.validate()?;
     }
     let filter_pipeline =
-      FilterPipeline::from_config(filters.clone().unwrap_or_default()).await?;
+      FilterPipeline::from_config(filters.clone().unwrap_or_default(), env)
+        .await?;
     let mut sources = Vec::new();
     for config in source.into_vec() {
       let source = Source::try_from(config)?;

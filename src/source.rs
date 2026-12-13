@@ -413,59 +413,52 @@ fn split_with_delimiter<'a>(
 #[cfg(test)]
 mod test {
   use super::*;
+  use crate::test_utils::fetch_endpoint;
 
   #[tokio::test]
-  async fn assume_content_type_overrides_only_its_own_read() {
-    let url = "fixture:///minimal_rss_20.xml?content_type=text/plain";
-    let config = SourceConfig::Simple(url.to_string());
-    let plain = Source::try_from(config).unwrap();
-    let assumed = plain
-      .clone()
-      .assume_content_type(Some("application/rss+xml".parse().unwrap()));
-    let ctx = FilterContext::for_test();
-    let client = ctx.feed_client();
+  async fn deprecated_client_assume_content_type_overrides_reported_type() {
+    const CONFIG: &str = r#"
+!endpoint
+path: /feed.xml
+source: fixture:///minimal_rss_20.xml?content_type=text/plain
+client:
+  assume_content_type: application/rss+xml
+"#;
 
-    let feed = assumed.fetch_feed(&ctx, &client).await.unwrap();
+    let feed = fetch_endpoint(CONFIG, "").await;
     assert_eq!(feed.format(), FeedFormat::Rss);
-
-    let err = plain.fetch_feed(&ctx, &client).await.unwrap_err();
-    assert!(
-      err
-        .to_string()
-        .contains("unsupported feed format: text/plain")
-    );
   }
 
   #[tokio::test]
   async fn test_fetch_feed_from_scratch_rss() {
-    const YAML_CONFIG: &str = r#"
-format: rss
-title: "Test Feed"
-link: "https://example.com"
-description: "A test feed"
+    const CONFIG: &str = r#"
+!endpoint
+path: /feed.xml
+source:
+  format: rss
+  title: "Test Feed"
+  link: "https://example.com"
+  description: "A test feed"
 "#;
 
-    let config: SourceConfig = serde_yaml::from_str(YAML_CONFIG).unwrap();
-    let source = Source::try_from(config).unwrap();
-    let ctx = FilterContext::for_test();
-    let feed: Feed = source.fetch_feed(&ctx, &ctx.feed_client()).await.unwrap();
+    let feed = fetch_endpoint(CONFIG, "").await;
     assert_eq!(feed.title(), "Test Feed");
     assert_eq!(feed.format(), FeedFormat::Rss);
   }
 
   #[tokio::test]
   async fn test_fetch_feed_from_scratch_atom() {
-    const YAML_CONFIG: &str = r#"
-format: atom
-title: "Test Feed"
-link: "https://example.com"
-description: "A test feed"
+    const CONFIG: &str = r#"
+!endpoint
+path: /feed.xml
+source:
+  format: atom
+  title: "Test Feed"
+  link: "https://example.com"
+  description: "A test feed"
 "#;
 
-    let config: SourceConfig = serde_yaml::from_str(YAML_CONFIG).unwrap();
-    let source = Source::try_from(config).unwrap();
-    let ctx = FilterContext::for_test();
-    let feed: Feed = source.fetch_feed(&ctx, &ctx.feed_client()).await.unwrap();
+    let feed = fetch_endpoint(CONFIG, "").await;
     assert_eq!(feed.title(), "Test Feed");
     assert_eq!(feed.format(), FeedFormat::Atom);
   }

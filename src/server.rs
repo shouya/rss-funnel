@@ -641,4 +641,53 @@ mod tests {
     let resp = router.call(login_req("secret")).await.unwrap();
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
   }
+
+  #[tokio::test]
+  async fn root_config_js_dir_loads_and_reloads() {
+    let dir = std::env::temp_dir().join(format!(
+      "rss-funnel-root-js-dir-{}-{}",
+      std::process::id(),
+      rand::random::<u64>()
+    ));
+    let js_a = dir.join("js_a");
+    let js_b = dir.join("js_b");
+    std::fs::create_dir_all(&js_a).unwrap();
+    std::fs::create_dir_all(&js_b).unwrap();
+    std::fs::write(js_a.join("helper.js"), "export const tag = 'from_a';")
+      .unwrap();
+    std::fs::write(js_b.join("helper.js"), "export const tag = 'from_b';")
+      .unwrap();
+
+    let config_path = dir.join("funnel.yaml");
+    let make_yaml = |js_dir: &Path| {
+      format!(
+        r#"
+js:
+  module_dir: {}
+endpoints:
+  - path: /local.xml
+    source: fixture:///minimal_rss_20.xml
+    filters:
+      - modify_post: |
+          const mod = await import("./helper.js");
+          post.description = mod.tag;
+"#,
+        js_dir.display()
+      )
+    };
+    std::fs::write(&config_path, make_yaml(&js_a)).unwrap();
+
+    let service = FeedService::new(&config_path).await.unwrap();
+    let endpoint = service.get_endpoint("local.xml").await.unwrap();
+    let mut feed = endpoint.run(EndpointParam::default()).await.unwrap();
+    assert_eq!(feed.take_posts()[0].first_body().unwrap_or(""), "from_a");
+
+    std::fs::write(&config_path, make_yaml(&js_b)).unwrap();
+    assert!(service.reload().await);
+    let endpoint = service.get_endpoint("local.xml").await.unwrap();
+    let mut feed = endpoint.run(EndpointParam::default()).await.unwrap();
+    assert_eq!(feed.take_posts()[0].first_body().unwrap_or(""), "from_b");
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 }
