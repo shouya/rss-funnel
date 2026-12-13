@@ -218,6 +218,7 @@ impl ServerConfig {
       .merge(endpoints_router)
       .fallback(get(async move || err_404))
       .layer(Extension(feed_service))
+      .layer(Extension(web::SessionSigner::new()))
   }
 
   pub async fn serve(self, feed_service: FeedService) -> Result<()> {

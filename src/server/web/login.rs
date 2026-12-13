@@ -17,8 +17,10 @@ use axum_extra::extract::{
 use http::{StatusCode, request::Parts};
 use maud::{DOCTYPE, PreEscaped, html};
 
+use super::session::{SESSION_TTL, SessionSigner};
+
 use crate::{
-  server::feed_service::{FeedService, SESSION_TTL},
+  server::feed_service::FeedService,
   util::{app_base_from_env, relative_path},
 };
 
@@ -99,22 +101,28 @@ impl<S: Send + Sync> FromRequestParts<S> for Auth {
         .await
         .map_err(axum::response::IntoResponse::into_response)?;
 
-    if !feed_service.has_auth().await {
+    let Extension(signer): Extension<SessionSigner> =
+      Extension::from_request_parts(parts, state)
+        .await
+        .map_err(axum::response::IntoResponse::into_response)?;
+
+    let root_config = feed_service.root_config().await;
+    let Some(auth) = &root_config.auth else {
       return Err(
         (StatusCode::NOT_FOUND, "Endpoint not found").into_response(),
       );
-    }
+    };
 
     let cookie_jar = CookieJar::from_request_parts(parts, state)
       .await
       .map_err(axum::response::IntoResponse::into_response)?;
 
-    let session_id = cookie_jar
+    let token = cookie_jar
       .get(SESSION_COOKIE_NAME)
       .ok_or_else(redir_login)?
       .value();
 
-    if !feed_service.validate_session_id(session_id).await {
+    if !signer.verify(auth, token) {
       return Err(redir_login());
     }
 
@@ -139,8 +147,8 @@ fn redir_login() -> Response {
   Redirect::to(&login_path).into_response()
 }
 
-fn session_cookie(session_id: String) -> Cookie<'static> {
-  Cookie::build((SESSION_COOKIE_NAME, session_id))
+fn session_cookie(token: String) -> Cookie<'static> {
+  Cookie::build((SESSION_COOKIE_NAME, token))
     .path(relative_path(""))
     .http_only(true)
     .same_site(SameSite::Lax)
@@ -163,9 +171,9 @@ fn session_cookie_removal() -> Cookie<'static> {
 pub async fn handle_logout(
   _: Auth,
   cookie_jar: CookieJar,
-  Extension(feed_service): Extension<FeedService>,
+  Extension(signer): Extension<SessionSigner>,
 ) -> impl IntoResponse {
-  feed_service.logout().await;
+  signer.revoke_all();
   let cookie_jar = cookie_jar.add(session_cookie_removal());
   let login_path = relative_path("login?logged_out=1");
   (cookie_jar, Redirect::to(&login_path)).into_response()
@@ -180,6 +188,7 @@ pub struct HandleLoginParams {
 pub async fn handle_login(
   cookie_jar: CookieJar,
   Extension(feed_service): Extension<FeedService>,
+  Extension(signer): Extension<SessionSigner>,
   Extension(rate_limiter): Extension<LoginRateLimiter>,
   Form(params): Form<HandleLoginParams>,
 ) -> Response {
@@ -192,11 +201,15 @@ pub async fn handle_login(
       .into_response();
   }
 
-  if let Some(session_id) =
-    feed_service.login(&params.username, &params.password).await
-  {
+  let root_config = feed_service.root_config().await;
+  let valid_auth = root_config
+    .auth
+    .as_ref()
+    .filter(|auth| auth.matches(&params.username, &params.password));
+
+  if let Some(auth) = valid_auth {
     rate_limiter.reset();
-    let cookie_jar = cookie_jar.add(session_cookie(session_id));
+    let cookie_jar = cookie_jar.add(session_cookie(signer.issue(auth)));
     let home_path = relative_path("endpoints");
     (cookie_jar, Redirect::to(&home_path)).into_response()
   } else {

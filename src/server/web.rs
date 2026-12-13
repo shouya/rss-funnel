@@ -1,6 +1,7 @@
 mod endpoint;
 mod list;
 mod login;
+mod session;
 
 use std::borrow::Cow;
 
@@ -13,6 +14,7 @@ use axum::{
 };
 use http::StatusCode;
 pub(super) use login::Auth;
+pub(super) use session::SessionSigner;
 use login::LoginRateLimiter;
 use maud::{Markup, html};
 

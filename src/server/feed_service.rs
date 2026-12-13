@@ -3,7 +3,6 @@ use std::{
   ops::DerefMut,
   path::PathBuf,
   sync::{Arc, Weak},
-  time::{Duration, Instant},
 };
 
 use axum::{
@@ -12,7 +11,6 @@ use axum::{
   response::{IntoResponse, Response},
 };
 use http::StatusCode;
-use rand::{TryRng as _, rngs::SysRng};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
@@ -23,8 +21,6 @@ use super::{
   EndpointConfig, EndpointPrefix,
   endpoint::{EndpointService, LocalDispatcher},
 };
-
-pub(super) const SESSION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 // can be cheaply cloned.
 #[derive(Clone)]
@@ -49,16 +45,10 @@ impl WeakFeedService {
   }
 }
 
-struct Session {
-  id: String,
-  expires_at: Instant,
-}
-
 struct Inner {
   config_path: Option<PathBuf>,
   config_error: Option<ConfigError>,
   root_config: Arc<RootConfig>,
-  session: Option<Session>,
   // maps path to service
   endpoints: HashMap<String, EndpointService>,
 }
@@ -93,7 +83,6 @@ impl FeedService {
     let inner = Arc::new(RwLock::new(Inner {
       config_path: config_path.map(PathBuf::from),
       config_error: None,
-      session: None,
       root_config: Arc::new(root_config),
       endpoints: HashMap::new(),
     }));
@@ -137,52 +126,6 @@ impl FeedService {
   pub async fn has_auth(&self) -> bool {
     let inner = self.inner.read().await;
     inner.root_config.auth.is_some()
-  }
-
-  pub async fn validate_session_id(&self, session_id: &str) -> bool {
-    let inner = self.inner.read().await;
-    if inner.root_config.auth.is_none() {
-      return false;
-    }
-    let Some(session) = &inner.session else {
-      return false;
-    };
-    if Instant::now() >= session.expires_at {
-      return false;
-    }
-    ct_eq(&session.id, session_id)
-  }
-
-  pub async fn login(&self, username: &str, password: &str) -> Option<String> {
-    let inner = self.inner.read().await;
-    let auth = inner.root_config.auth.as_ref()?;
-    let user_ok = ct_eq(&auth.username, username);
-    let pass_ok = ct_eq(&auth.password, password);
-    if !(user_ok & pass_ok) {
-      return None;
-    }
-    drop(inner);
-
-    let mut buffer = [0u8; 32];
-    SysRng
-      .try_fill_bytes(&mut buffer)
-      .expect("Failed to generate session id.");
-    let mut session_id = String::with_capacity(32 * 2);
-    for byte in &buffer {
-      session_id.push_str(&format!("{byte:02x}"));
-    }
-
-    let mut inner = self.inner.write().await;
-    inner.session = Some(Session {
-      id: session_id.clone(),
-      expires_at: Instant::now() + SESSION_TTL,
-    });
-    Some(session_id)
-  }
-
-  pub async fn logout(&self) {
-    let mut inner = self.inner.write().await;
-    inner.session = None;
   }
 
   // Update the feed definition and reconfigure the services. Return true if
@@ -232,9 +175,6 @@ impl FeedService {
       warn!("endpoint_prefix updated, please restart to take effect");
     }
 
-    if inner.root_config.auth != feed_defn.auth {
-      inner.session = None;
-    }
     inner.root_config = Arc::new(feed_defn);
     inner.endpoints = endpoints;
     true
@@ -262,9 +202,6 @@ impl FeedService {
   }
 }
 
-fn ct_eq(a: &str, b: &str) -> bool {
-  blake3::hash(a.as_bytes()) == blake3::hash(b.as_bytes())
-}
 async fn load_endpoint(
   inner: &mut impl DerefMut<Target = Inner>,
   path: &str,
