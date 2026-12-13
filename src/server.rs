@@ -643,6 +643,47 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn failed_reload_keeps_previous_endpoints() {
+    let dir = std::env::temp_dir().join(format!(
+      "rss-funnel-failed-reload-{}-{}",
+      std::process::id(),
+      rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("funnel.yaml");
+    let good = r"
+endpoints:
+  - path: /a.xml
+    source: fixture:///minimal_rss_20.xml
+  - path: /b.xml
+    source: fixture:///minimal_rss_20.xml
+";
+    std::fs::write(&config_path, good).unwrap();
+    let service = FeedService::new(&config_path).await.unwrap();
+
+    let bad = r"
+endpoints:
+  - path: /a.xml
+    source: fixture:///minimal_rss_20.xml
+    filters:
+      - limit: 1
+  - path: /b.xml
+    source: not a url
+";
+    std::fs::write(&config_path, bad).unwrap();
+    assert!(!service.reload().await);
+
+    for path in ["a.xml", "b.xml"] {
+      let endpoint = service.get_endpoint(path).await;
+      assert!(endpoint.is_some(), "lost endpoint {path}");
+    }
+    let endpoint = service.get_endpoint("a.xml").await.unwrap();
+    assert!(endpoint.config().filters.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[tokio::test]
   async fn root_config_js_dir_loads_and_reloads() {
     let dir = std::env::temp_dir().join(format!(
       "rss-funnel-root-js-dir-{}-{}",

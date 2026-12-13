@@ -24,7 +24,7 @@ use crate::js::ResolvedJsConfig;
 use crate::otf_filter::{OnTheFlyFilter, OnTheFlyFilterQuery};
 use crate::source::{Source, SourceConfig};
 
-use super::feed_service::WeakFeedService;
+use super::feed_service::LocalDispatcher;
 
 type Request = http::Request<Body>;
 type Response = http::Response<Body>;
@@ -111,16 +111,7 @@ pub struct EndpointService {
 
 const MAX_RELATIVE_DEPTH: usize = 16;
 
-#[derive(Clone)]
-pub(crate) struct LocalDispatcher {
-  service: WeakFeedService,
-}
-
 impl LocalDispatcher {
-  pub(super) fn new(service: WeakFeedService) -> Self {
-    Self { service }
-  }
-
   pub(super) async fn fetch(
     &self,
     raw_path: &str,
@@ -136,7 +127,6 @@ impl LocalDispatcher {
     }
 
     let endpoint = self
-      .service
       .get_endpoint(path)
       .await?
       .ok_or_else(|| anyhow::anyhow!("endpoint not defined: /{path}"))?;
@@ -449,8 +439,7 @@ impl EndpointService {
       self.filter_pipeline =
         FilterPipeline::from_config(config.filters.clone(), &self.env).await?;
     } else if filter_changed {
-      // cheap update without losing the cache
-      self
+      self.filter_pipeline = self
         .filter_pipeline
         .update(config.filters.clone(), &self.env)
         .await?;

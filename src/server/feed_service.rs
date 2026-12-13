@@ -1,6 +1,5 @@
 use std::{
   collections::HashMap,
-  ops::DerefMut,
   path::PathBuf,
   sync::{Arc, Weak},
 };
@@ -18,10 +17,7 @@ use crate::cli::RootConfig;
 use crate::error::{ConfigError, Result};
 use crate::js::{JsConfig, ResolvedJsConfig};
 
-use super::{
-  EndpointConfig, EndpointPrefix,
-  endpoint::{EndpointService, LocalDispatcher},
-};
+use super::{EndpointConfig, EndpointPrefix, endpoint::EndpointService};
 
 // can be cheaply cloned.
 #[derive(Clone)]
@@ -31,9 +27,9 @@ pub struct FeedService {
 }
 
 #[derive(Clone)]
-pub(super) struct WeakFeedService(Weak<RwLock<Inner>>);
+pub(crate) struct LocalDispatcher(Weak<RwLock<Inner>>);
 
-impl WeakFeedService {
+impl LocalDispatcher {
   pub(super) async fn get_endpoint(
     &self,
     path: &str,
@@ -42,17 +38,85 @@ impl WeakFeedService {
       anyhow::bail!("local endpoint dispatcher not available");
     };
     let inner = inner.read().await;
-    Ok(inner.endpoints.get(path).cloned())
+    Ok(inner.loaded.endpoints.get(path).cloned())
   }
 }
 
 struct Inner {
   config_path: Option<PathBuf>,
   config_error: Option<ConfigError>,
+  loaded: Arc<Loaded>,
+}
+
+#[derive(Default)]
+struct Loaded {
   root_config: Arc<RootConfig>,
   js: Arc<ResolvedJsConfig>,
   // maps path to service
   endpoints: HashMap<String, EndpointService>,
+}
+
+impl Loaded {
+  async fn build(
+    root_config: RootConfig,
+    previous: Option<&Loaded>,
+    dispatcher: &LocalDispatcher,
+  ) -> Result<Self> {
+    let reusable = previous.filter(|p| p.root_config.js == root_config.js);
+    let js = match reusable {
+      Some(previous) => previous.js.clone(),
+      None => Arc::new(resolve_js(&root_config)?),
+    };
+
+    let mut endpoints = HashMap::new();
+    for endpoint_config in &root_config.endpoints {
+      let path = endpoint_config.path_sans_slash().to_owned();
+      if endpoints.contains_key(&path) {
+        anyhow::bail!("duplicate endpoint: {path}");
+      }
+
+      let old = reusable.and_then(|p| p.endpoints.get(&path));
+      if old.is_none() {
+        let full_path = root_config.endpoint_prefix.endpoint_path(&path);
+        info!("loaded endpoint: {full_path}");
+      }
+      let endpoint =
+        build_endpoint(endpoint_config, old, dispatcher, &js).await?;
+      endpoints.insert(path, endpoint);
+    }
+
+    Ok(Self {
+      root_config: Arc::new(root_config),
+      js,
+      endpoints,
+    })
+  }
+}
+
+fn resolve_js(root_config: &RootConfig) -> Result<ResolvedJsConfig> {
+  let resolved = root_config.js.as_ref().map(JsConfig::resolve).transpose()?;
+  Ok(resolved.unwrap_or_default())
+}
+
+async fn build_endpoint(
+  config: &EndpointConfig,
+  old: Option<&EndpointService>,
+  dispatcher: &LocalDispatcher,
+  js: &Arc<ResolvedJsConfig>,
+) -> Result<EndpointService> {
+  let Some(old) = old else {
+    return config
+      .clone()
+      .build_with_dispatcher(dispatcher.clone(), js.clone())
+      .await;
+  };
+
+  if !old.config_changed(&config.config) {
+    return Ok(old.clone());
+  }
+
+  info!("endpoint updated, reloading: {}", config.path);
+  old.clone().update(config.config.clone()).await
 }
 
 impl FeedService {
@@ -81,44 +145,23 @@ impl FeedService {
     config_path: Option<&std::path::Path>,
   ) -> Result<Self> {
     let endpoint_prefix = root_config.endpoint_prefix.clone();
-    let js = Arc::new(
-      root_config
-        .js
-        .as_ref()
-        .map(JsConfig::resolve)
-        .transpose()?
-        .unwrap_or_default(),
-    );
-    let endpoint_configs = root_config.endpoints.clone();
     let inner = Arc::new(RwLock::new(Inner {
       config_path: config_path.map(PathBuf::from),
       config_error: None,
-      root_config: Arc::new(root_config),
-      js: js.clone(),
-      endpoints: HashMap::new(),
+      loaded: Arc::default(),
     }));
-    let dispatcher = LocalDispatcher::new(WeakFeedService(Arc::downgrade(&inner)));
-
-    let mut endpoints = HashMap::new();
-    for endpoint_config in endpoint_configs {
-      let path = endpoint_config.path_sans_slash().to_owned();
-      let endpoint_service = endpoint_config
-        .build_with_dispatcher(dispatcher.clone(), js.clone())
-        .await?;
-      info!("loaded endpoint: {}", endpoint_prefix.endpoint_path(&path));
-      if endpoints.contains_key(&path) {
-        anyhow::bail!("duplicate endpoint: {path}");
-      }
-
-      endpoints.insert(path, endpoint_service);
-    }
-
-    inner.write().await.endpoints = endpoints;
-
-    Ok(Self {
+    let service = Self {
       endpoint_prefix,
       inner,
-    })
+    };
+
+    let loaded = Loaded::build(root_config, None, &service.dispatcher()).await?;
+    service.inner.write().await.loaded = Arc::new(loaded);
+    Ok(service)
+  }
+
+  fn dispatcher(&self) -> LocalDispatcher {
+    LocalDispatcher(Arc::downgrade(&self.inner))
   }
 
   pub async fn with_error<R>(
@@ -131,89 +174,58 @@ impl FeedService {
 
   pub async fn root_config(&self) -> Arc<RootConfig> {
     let inner = self.inner.read().await;
-    inner.root_config.clone()
+    inner.loaded.root_config.clone()
   }
 
   pub async fn has_auth(&self) -> bool {
     let inner = self.inner.read().await;
-    inner.root_config.auth.is_some()
+    inner.loaded.root_config.auth.is_some()
   }
 
   // Update the feed definition and reconfigure the services. Return true if
   // the reload was successful, false if there was an error.
   pub async fn reload(&self) -> bool {
-    let Some(path) = self.inner.read().await.config_path.clone() else {
-      // no path specified, no reload needed
+    let (config_path, previous) = {
+      let inner = self.inner.read().await;
+      (inner.config_path.clone(), inner.loaded.clone())
+    };
+    let Some(config_path) = config_path else {
       return true;
     };
 
+    let loaded = self.load(&config_path, &previous).await;
+
     let mut inner = self.inner.write().await;
-    inner.config_error = None;
-    let feed_defn = match RootConfig::load_from_file(&path) {
+    let loaded = match loaded {
+      Ok(loaded) => loaded,
       Err(e) => {
         inner.config_error = Some(ConfigError(e));
         return false;
       }
-      Ok(feed_defn) => feed_defn,
-    };
-    let js_changed = inner.root_config.js != feed_defn.js;
-    let new_js_config = if js_changed {
-      match feed_defn.js.as_ref().map(JsConfig::resolve).transpose() {
-        Err(e) => {
-          inner.config_error = Some(ConfigError(e));
-          return false;
-        }
-        Ok(config) => Some(Arc::new(config.unwrap_or_default())),
-      }
-    } else {
-      None
     };
 
-    let js = new_js_config.clone().unwrap_or_else(|| inner.js.clone());
-    let dispatcher =
-      LocalDispatcher::new(WeakFeedService(Arc::downgrade(&self.inner)));
-    let mut endpoints = HashMap::new();
-    for endpoint_config in feed_defn.endpoints.clone() {
-      let path = endpoint_config.path_sans_slash().to_owned();
-      if endpoints.contains_key(&path) {
-        inner.config_error =
-          Some(ConfigError(anyhow::anyhow!("duplicate endpoint: {path}")));
-        return false;
-      }
-
-      let config = endpoint_config.clone();
-      let endpoint = if js_changed {
-        config.build_with_dispatcher(dispatcher.clone(), js.clone()).await
-      } else {
-        load_endpoint(&mut inner, &path, config, &dispatcher, &js).await
-      };
-
-      match endpoint {
-        Ok(endpoint) => {
-          endpoints.insert(path, endpoint);
-        }
-        Err(e) => {
-          inner.config_error = Some(ConfigError(e));
-          return false;
-        }
-      }
-    }
-
-    if inner.root_config.endpoint_prefix != feed_defn.endpoint_prefix {
+    let old_config = &previous.root_config;
+    let new_config = &loaded.root_config;
+    if old_config.endpoint_prefix != new_config.endpoint_prefix {
       warn!("endpoint_prefix updated, please restart to take effect");
     }
-
-    if let Some(new_js_config) = new_js_config {
-      inner.js = new_js_config;
-    }
-    inner.root_config = Arc::new(feed_defn);
-    inner.endpoints = endpoints;
+    inner.config_error = None;
+    inner.loaded = Arc::new(loaded);
     true
+  }
+
+  async fn load(
+    &self,
+    config_path: &std::path::Path,
+    previous: &Loaded,
+  ) -> Result<Loaded> {
+    let root_config = RootConfig::load_from_file(config_path)?;
+    Loaded::build(root_config, Some(previous), &self.dispatcher()).await
   }
 
   pub async fn get_endpoint(&self, path: &str) -> Option<EndpointService> {
     let inner = self.inner.read().await;
-    inner.endpoints.get(path).cloned()
+    inner.loaded.endpoints.get(path).cloned()
   }
 
   pub async fn handler(
@@ -229,30 +241,6 @@ impl FeedService {
         format!("endpoint not defined: /{path}"),
       )
         .into_response(),
-    }
-  }
-}
-
-async fn load_endpoint(
-  inner: &mut impl DerefMut<Target = Inner>,
-  path: &str,
-  config: EndpointConfig,
-  dispatcher: &LocalDispatcher,
-  js: &Arc<ResolvedJsConfig>,
-) -> Result<EndpointService> {
-  match inner.endpoints.remove(path) {
-    Some(endpoint) => {
-      if endpoint.config_changed(&config.config) {
-        info!("endpoint updated, reloading: {}", path);
-        endpoint.update(config.config).await
-      } else {
-        Ok(endpoint)
-      }
-    }
-    None => {
-      config
-        .build_with_dispatcher(dispatcher.clone(), js.clone())
-        .await
     }
   }
 }
