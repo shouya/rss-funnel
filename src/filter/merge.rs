@@ -140,13 +140,10 @@ impl FeedFilter for Merge {
   async fn run(&self, ctx: &mut FilterContext, mut feed: Feed) -> Result<Feed> {
     let (new_feeds, errors) = self.fetch_sources(ctx).await?;
 
-    let mut subctx = ctx.subcontext();
     for new_feed in new_feeds {
-      let new_feed =
-        self.filter_pipeline.run(subctx.as_mut(), new_feed).await?;
+      let new_feed = self.filter_pipeline.run(ctx, new_feed).await?;
       feed.merge(new_feed)?;
     }
-    drop(subctx);
 
     for (source, error) in errors {
       let post = post_from_error(source, error, ctx);

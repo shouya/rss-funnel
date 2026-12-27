@@ -25,7 +25,7 @@ use crate::{
   util::{self, relative_path},
 };
 
-pub use endpoint::{EndpointConfig, EndpointEnv, EndpointParam};
+pub use endpoint::{DebugOptions, EndpointArgs, EndpointConfig, EndpointEnv};
 pub use feed_service::FeedService;
 
 use self::watcher::Watcher;
@@ -376,7 +376,9 @@ mod tests {
     let parent = EndpointConfig::parse_yaml(
       r"
       path: /parent.xml
-      source: /child.xml?limit_posts=2
+      source: /child.xml
+      filters:
+        - limit: 2
       ",
     )
     .unwrap();
@@ -416,14 +418,18 @@ mod tests {
     let left = EndpointConfig::parse_yaml(
       r"
       path: /left.xml
-      source: /shared.xml?limit_posts=1
+      source: /shared.xml
+      filters:
+        - limit: 1
       ",
     )
     .unwrap();
     let right = EndpointConfig::parse_yaml(
       r"
       path: /right.xml
-      source: /shared.xml?limit_posts=1
+      source: /shared.xml
+      filters:
+        - limit: 1
       ",
     )
     .unwrap();
@@ -524,6 +530,67 @@ mod tests {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let body = String::from_utf8(body).unwrap();
     assert!(body.contains("endpoint not defined"));
+  }
+
+  #[tokio::test]
+  async fn public_endpoint_ignores_debug_options() {
+    let endpoint = EndpointConfig::parse_yaml(
+      r"
+      path: /a.xml
+      source: fixture:///youtube.xml
+      filters:
+        - limit: 2
+      ",
+    )
+    .unwrap();
+
+    let server = test_server();
+    let config = RootConfig {
+      endpoint_prefix: EndpointPrefix::parse("/feeds").unwrap(),
+      endpoints: vec![endpoint],
+      ..Default::default()
+    };
+    let service = FeedService::from_config(config).await.unwrap();
+    let mut router = server.router(service);
+
+    let req = Request::builder()
+      .uri("/feeds/a.xml?filter_skip=0&limit_posts=1")
+      .body(Body::empty())
+      .unwrap();
+    let (status, body) = get_response(&mut router, req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut feed = crate::feed::Feed::from_xml_content(&body).unwrap();
+    assert_eq!(feed.take_posts().len(), 2);
+  }
+
+  #[tokio::test]
+  async fn debug_options_skip_top_level_filters_and_limit_posts() {
+    let endpoint = EndpointConfig::parse_yaml(
+      r"
+      path: /a.xml
+      source: fixture:///youtube.xml
+      filters:
+        - limit: 2
+      ",
+    )
+    .unwrap();
+    let config = RootConfig {
+      endpoints: vec![endpoint],
+      ..Default::default()
+    };
+    let service = FeedService::from_config(config).await.unwrap();
+    let endpoint = service.get_endpoint("a.xml").await.unwrap();
+
+    let args = EndpointArgs::default();
+    let debug =
+      DebugOptions::from_query("filter_skip=0&limit_posts=3").unwrap();
+    let mut context = endpoint.filter_context(&args);
+    let mut feed = endpoint
+      .run_with_context(&mut context, args, &debug)
+      .await
+      .unwrap();
+    assert_eq!(feed.take_posts().len(), 3);
   }
 
   fn auth_config() -> RootConfig {
@@ -730,13 +797,13 @@ endpoints:
 
     let service = FeedService::new(&config_path).await.unwrap();
     let endpoint = service.get_endpoint("local.xml").await.unwrap();
-    let mut feed = endpoint.run(EndpointParam::default()).await.unwrap();
+    let mut feed = endpoint.run(EndpointArgs::default()).await.unwrap();
     assert_eq!(feed.take_posts()[0].first_body().unwrap_or(""), "from_a");
 
     std::fs::write(&config_path, make_yaml(&js_b)).unwrap();
     assert!(service.reload().await);
     let endpoint = service.get_endpoint("local.xml").await.unwrap();
-    let mut feed = endpoint.run(EndpointParam::default()).await.unwrap();
+    let mut feed = endpoint.run(EndpointArgs::default()).await.unwrap();
     assert_eq!(feed.take_posts()[0].first_body().unwrap_or(""), "from_b");
 
     let _ = std::fs::remove_dir_all(&dir);

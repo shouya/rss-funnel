@@ -5,12 +5,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::Context;
-use axum::RequestExt;
 use axum::body::Body;
-use axum::extract::{FromRequestParts, Query};
+use axum::extract::Query;
 use axum::response::IntoResponse;
-use http::request::Parts;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tower::Service;
 use url::Url;
 
@@ -116,7 +114,7 @@ impl LocalDispatcher {
     raw_path: &str,
     call_stack: &[Arc<str>],
   ) -> Result<Feed> {
-    let (path, param) = parse_relative_target(raw_path)?;
+    let (path, args) = parse_relative_target(raw_path)?;
 
     if call_stack.iter().any(|p| p.as_ref() == path) {
       anyhow::bail!("circular relative endpoint reference: /{path}");
@@ -133,19 +131,19 @@ impl LocalDispatcher {
     let mut next_stack = call_stack.to_vec();
     next_stack.push(Arc::from(path));
 
-    endpoint.run_with_call_stack(param, next_stack).await
+    endpoint.run_with_call_stack(args, next_stack).await
   }
 }
 
-fn parse_relative_target(raw: &str) -> Result<(&str, EndpointParam)> {
+fn parse_relative_target(raw: &str) -> Result<(&str, EndpointArgs)> {
   let without_fragment = raw.split('#').next().unwrap_or(raw);
   let (raw_path, query) = match without_fragment.split_once('?') {
     Some((path, query)) => (path, Some(query)),
     None => (without_fragment, None),
   };
   let path = raw_path.trim_start_matches('/');
-  let param = EndpointParam::from_query(query)?;
-  Ok((path, param))
+  let args = EndpointArgs::from_query(query.unwrap_or_default())?;
+  Ok((path, args))
 }
 
 #[derive(Clone)]
@@ -201,35 +199,46 @@ impl EndpointEnv {
   }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct EndpointParam {
+#[derive(Clone, Debug, Default)]
+pub struct EndpointArgs {
+  source: Option<Url>,
+  extra_queries: HashMap<String, String>,
+  otf: OnTheFlyFilterQuery,
+}
+
+#[derive(Deserialize)]
+struct ArgsQuery {
   #[serde(default)]
   source: Option<Url>,
-  /// Only process the initial N filter steps
-  #[serde(default)]
-  filter_skip: Option<FilterSkip>,
-  /// Limit the number of items in the feed
-  #[serde(default)]
-  limit_posts: Option<usize>,
-  /// The full query string
-  #[serde(skip)]
-  query: Option<String>,
-  /// Extra query parameters
   #[serde(flatten)]
   extra_queries: HashMap<String, String>,
 }
 
-impl EndpointParam {
+impl EndpointArgs {
+  pub const FIELDS: &'static [&'static str] = &["source"];
+
+  pub fn from_query(query: &str) -> Result<Self> {
+    let ArgsQuery {
+      source,
+      extra_queries,
+    } = parse_query(query)?;
+    let otf = OnTheFlyFilterQuery::from_uri_query(query);
+    Ok(Self {
+      source,
+      extra_queries,
+      otf,
+    })
+  }
+
+  pub fn from_source(source: Option<Url>) -> Self {
+    Self {
+      source,
+      ..Self::default()
+    }
+  }
+
   pub fn source(&self) -> Option<&Url> {
     self.source.as_ref()
-  }
-
-  pub const fn all_fields() -> &'static [&'static str] {
-    &["source", "filter_skip", "limit_posts"]
-  }
-
-  pub(crate) fn filter_skip(&self) -> Option<&FilterSkip> {
-    self.filter_skip.as_ref()
   }
 
   pub(crate) fn extra_queries(&self) -> &HashMap<String, String> {
@@ -237,50 +246,38 @@ impl EndpointParam {
   }
 }
 
-impl<S> FromRequestParts<S> for EndpointParam
-where
-  S: Send + Sync,
-{
-  type Rejection = Infallible;
-
-  async fn from_request_parts(
-    parts: &mut Parts,
-    state: &S,
-  ) -> Result<Self, Self::Rejection> {
-    let Query(mut param) = Query::<Self>::from_request_parts(parts, state)
-      .await
-      .unwrap_or_default();
-
-    param.query = parts.uri.query().map(std::string::ToString::to_string);
-
-    Ok(param)
-  }
+// Only the inspector and the CLI build these, never a public request.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DebugOptions {
+  #[serde(default)]
+  filter_skip: FilterSkip,
+  #[serde(default)]
+  limit_posts: Option<usize>,
 }
 
-impl EndpointParam {
-  pub fn new(
-    source: Option<Url>,
-    filter_skip: Option<usize>,
-    limit_posts: Option<usize>,
-  ) -> Self {
+impl DebugOptions {
+  pub const FIELDS: &'static [&'static str] = &["filter_skip", "limit_posts"];
+
+  pub fn new(filter_skip: FilterSkip, limit_posts: Option<usize>) -> Self {
     Self {
-      source,
-      filter_skip: filter_skip.map(FilterSkip::upto),
+      filter_skip,
       limit_posts,
-      query: None,
-      extra_queries: HashMap::new(),
     }
   }
 
-  pub(crate) fn from_query(query: Option<&str>) -> Result<Self> {
-    let Some(query) = query.filter(|q| !q.is_empty()) else {
-      return Ok(Self::default());
-    };
-    let uri: http::Uri = format!("/?{query}").parse()?;
-    let Query(mut param) = Query::<Self>::try_from_uri(&uri)?;
-    param.query = Some(query.to_owned());
-    Ok(param)
+  pub fn from_query(query: &str) -> Result<Self> {
+    parse_query(query)
   }
+
+  pub(crate) fn filter_skip(&self) -> &FilterSkip {
+    &self.filter_skip
+  }
+}
+
+fn parse_query<T: DeserializeOwned>(query: &str) -> Result<T> {
+  let uri: http::Uri = format!("/?{query}").parse()?;
+  let Query(value) = Query::<T>::try_from_uri(&uri)?;
+  Ok(value)
 }
 
 impl Service<Request> for EndpointService {
@@ -313,15 +310,12 @@ impl EndpointService {
     &self.config
   }
 
-  pub(super) async fn handle(
-    self,
-    mut req: Request,
-  ) -> Result<Response, Response> {
-    // infallible
-    let param: EndpointParam = req.extract_parts().await.unwrap();
+  pub(super) async fn handle(self, req: Request) -> Result<Response, Response> {
+    let query = req.uri().query().unwrap_or_default();
+    let args = EndpointArgs::from_query(query).unwrap_or_default();
     let path = self.path.clone();
     let feed = self
-      .run(param)
+      .run(args)
       .await
       .context(InEndpoint(path))
       .map_err(|e| into_http(e).into_response())?;
@@ -358,7 +352,8 @@ impl EndpointService {
   pub async fn run_with_context(
     self,
     context: &mut FilterContext,
-    param: EndpointParam,
+    args: EndpointArgs,
+    debug: &DebugOptions,
   ) -> Result<Feed> {
     use anyhow::Context;
     let feed_client = context.feed_client();
@@ -367,20 +362,20 @@ impl EndpointService {
       .fetch_feed(context, &feed_client)
       .await
       .context(InSource(self.source))?;
-    let mut feed = self.filter_pipeline.run(context, feed).await?;
+    let mut feed = self
+      .filter_pipeline
+      .run_skipping(context, feed, &debug.filter_skip)
+      .await?;
 
-    if let (Some(on_the_fly_filter), Some(query)) =
-      (self.on_the_fly_filter, param.query)
-    {
-      let query = OnTheFlyFilterQuery::from_uri_query(&query);
+    if let Some(on_the_fly_filter) = self.on_the_fly_filter {
       let allowlist = &self.config.on_the_fly_filters;
       feed = on_the_fly_filter
-        .run(query, allowlist, context, feed)
+        .run(args.otf, allowlist, context, feed)
         .await
         .context("error running otf filters")?;
     }
 
-    if let Some(limit) = param.limit_posts {
+    if let Some(limit) = debug.limit_posts {
       let mut posts = feed.take_posts();
       posts.truncate(limit);
       feed.set_posts(posts);
@@ -389,25 +384,25 @@ impl EndpointService {
     Ok(feed)
   }
 
-  pub fn filter_context(&self, param: &EndpointParam) -> FilterContext {
+  pub fn filter_context(&self, args: &EndpointArgs) -> FilterContext {
     let root = Arc::from(self.path.trim_start_matches('/'));
-    FilterContext::new(self.env.clone(), param, vec![root])
+    FilterContext::new(self.env.clone(), args, vec![root])
   }
 
-  pub async fn run(self, param: EndpointParam) -> Result<Feed> {
-    let mut context = self.filter_context(&param);
-    let feed = self.run_with_context(&mut context, param).await?;
-    Ok(feed)
+  pub async fn run(self, args: EndpointArgs) -> Result<Feed> {
+    let mut context = self.filter_context(&args);
+    let debug = DebugOptions::default();
+    self.run_with_context(&mut context, args, &debug).await
   }
 
   pub(super) async fn run_with_call_stack(
     self,
-    param: EndpointParam,
+    args: EndpointArgs,
     call_stack: Vec<Arc<str>>,
   ) -> Result<Feed> {
-    let mut context = FilterContext::new(self.env.clone(), &param, call_stack);
-    let feed = self.run_with_context(&mut context, param).await?;
-    Ok(feed)
+    let mut context = FilterContext::new(self.env.clone(), &args, call_stack);
+    let debug = DebugOptions::default();
+    self.run_with_context(&mut context, args, &debug).await
   }
 
   pub fn config_changed(&self, config: &EndpointServiceConfig) -> bool {

@@ -7,6 +7,7 @@ use url::Url;
 
 use crate::{
   error::Result,
+  filter::FilterSkip,
   js::JsConfig,
   server::{self, EndpointConfig, EndpointPrefix, FeedService, ServerConfig},
   util::relative_path,
@@ -66,12 +67,13 @@ struct TestConfig {
 }
 
 impl TestConfig {
-  fn to_endpoint_param(&self) -> server::EndpointParam {
-    server::EndpointParam::new(
-      self.source.clone(),
-      self.filter_skip,
-      self.limit_posts,
-    )
+  fn to_endpoint_args(&self) -> server::EndpointArgs {
+    server::EndpointArgs::from_source(self.source.clone())
+  }
+
+  fn to_debug_options(&self) -> server::DebugOptions {
+    let filter_skip = self.filter_skip.map(FilterSkip::upto);
+    server::DebugOptions::new(filter_skip.unwrap_or_default(), self.limit_posts)
   }
 }
 
@@ -191,9 +193,11 @@ async fn test_endpoint(feed_defn: RootConfig, test_config: &TestConfig) {
     .get_endpoint(target)
     .await
     .expect("endpoint disappeared after lookup");
-  let endpoint_param = test_config.to_endpoint_param();
+  let args = test_config.to_endpoint_args();
+  let debug = test_config.to_debug_options();
+  let mut context = endpoint_service.filter_context(&args);
   let feed = endpoint_service
-    .run(endpoint_param)
+    .run_with_context(&mut context, args, &debug)
     .await
     .expect("failed to call endpoint service");
 

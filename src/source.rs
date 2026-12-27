@@ -18,7 +18,7 @@ use crate::{
   },
   feed::{Feed, FeedFormat},
   filter::FilterContext,
-  server::EndpointParam,
+  server::{DebugOptions, EndpointArgs},
 };
 
 lazy_static::lazy_static! {
@@ -236,9 +236,11 @@ fn validate_placeholders(config: &Templated) -> Result<()> {
   }
 
   // Validation: all placeholder names must not be reserved words.
-  const RESERVED_PARAMS: &[&str] = EndpointParam::all_fields();
+  let is_reserved = |name: &str| {
+    EndpointArgs::FIELDS.contains(&name) || DebugOptions::FIELDS.contains(&name)
+  };
   for name in config.placeholders.keys() {
-    if RESERVED_PARAMS.contains(&name.as_str()) {
+    if is_reserved(name) {
       anyhow::bail!("placeholder `{name}` is a reserved word");
     }
   }

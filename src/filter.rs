@@ -26,11 +26,11 @@ use crate::{
   error::Result,
   feed::Feed,
   filter_cache::CacheGranularity,
-  server::{EndpointEnv, EndpointParam},
+  server::{EndpointArgs, EndpointEnv},
 };
 
 #[serde_as]
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(transparent)]
 pub struct FilterSkip {
   #[serde_as(as = "StringWithSeparator::<CommaSeparator, usize>")]
@@ -53,9 +53,6 @@ pub struct FilterContext {
   /// User supplied source (`?source=` query parameter)
   source: Option<Url>,
 
-  /// The maximum number of filters to run on this pipeline
-  filter_skip: Option<FilterSkip>,
-
   /// The extra query parameters passed to the endpoint
   extra_queries: HashMap<String, String>,
 
@@ -67,33 +64,15 @@ pub struct FilterContext {
   call_stack: Vec<Arc<str>>,
 }
 
-pub struct SubContext<'a> {
-  context: &'a mut FilterContext,
-  saved_filter_skip: Option<FilterSkip>,
-}
-
-impl AsMut<FilterContext> for SubContext<'_> {
-  fn as_mut(&mut self) -> &mut FilterContext {
-    self.context
-  }
-}
-
-impl Drop for SubContext<'_> {
-  fn drop(&mut self) {
-    self.context.filter_skip = self.saved_filter_skip.take();
-  }
-}
-
 impl FilterContext {
   pub fn new(
     env: EndpointEnv,
-    param: &EndpointParam,
+    args: &EndpointArgs,
     call_stack: Vec<Arc<str>>,
   ) -> Self {
     Self {
-      source: param.source().cloned(),
-      filter_skip: param.filter_skip().cloned(),
-      extra_queries: param.extra_queries().clone(),
+      source: args.source().cloned(),
+      extra_queries: args.extra_queries().clone(),
       logs: None,
       env,
       call_stack,
@@ -128,14 +107,6 @@ impl FilterContext {
     self.env.fetch_relative(raw_path, &self.call_stack).await
   }
 
-  pub fn subcontext(&mut self) -> SubContext<'_> {
-    let saved_filter_skip = self.filter_skip.take();
-    SubContext {
-      context: self,
-      saved_filter_skip,
-    }
-  }
-
   pub fn log<'a, S>(&mut self, msg: S)
   where
     S: Into<std::borrow::Cow<'a, str>>,
@@ -153,14 +124,6 @@ impl FilterContext {
 
   pub fn logs(&self) -> Option<&[String]> {
     self.logs.as_deref()
-  }
-
-  pub fn allows_filter(&self, index: usize) -> bool {
-    if let Some(f) = &self.filter_skip {
-      f.allows_filter(index)
-    } else {
-      true
-    }
   }
 }
 

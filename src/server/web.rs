@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 use axum::{
   Extension, Router,
-  extract::{Path, Request},
+  extract::{Path, RawQuery, Request},
   middleware::{self, Next},
   response::{IntoResponse, Response},
   routing,
@@ -20,7 +20,7 @@ use maud::{Markup, html};
 
 use crate::util::relative_path;
 
-use super::{EndpointParam, feed_service::FeedService};
+use super::{DebugOptions, EndpointArgs, feed_service::FeedService};
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "static/"]
@@ -107,9 +107,10 @@ async fn handle_endpoint(
   _: Auth,
   Path(path): Path<String>,
   Extension(service): Extension<FeedService>,
-  param: EndpointParam,
+  RawQuery(query): RawQuery,
 ) -> Result<Markup, Response> {
-  render_endpoint(&service, path, param, None).await
+  let query = query.unwrap_or_default();
+  render_endpoint(&service, path, &query, None).await
 }
 
 async fn handle_endpoint_reload(
@@ -118,17 +119,18 @@ async fn handle_endpoint_reload(
   Extension(service): Extension<FeedService>,
   body: String,
 ) -> Result<Markup, Response> {
-  let param = EndpointParam::from_query(Some(&body)).unwrap_or_default();
   let reload_message = reload_flash_message(&service).await;
-  render_endpoint(&service, path, param, reload_message).await
+  render_endpoint(&service, path, &body, reload_message).await
 }
 
 async fn render_endpoint(
   service: &FeedService,
   path: String,
-  param: EndpointParam,
+  query: &str,
   reload_message: Option<(&str, String)>,
 ) -> Result<Markup, Response> {
+  let args = EndpointArgs::from_query(query).unwrap_or_default();
+  let debug = DebugOptions::from_query(query).unwrap_or_default();
   let path = path.trim_start_matches('/').to_owned();
   let endpoint = service.get_endpoint(&path).await.ok_or_else(|| {
     (StatusCode::NOT_FOUND, format!("Endpoint {path} not found"))
@@ -139,7 +141,8 @@ async fn render_endpoint(
     endpoint,
     path,
     service.endpoint_prefix(),
-    param,
+    args,
+    &debug,
     reload_message,
   )
   .await;

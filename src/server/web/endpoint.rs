@@ -7,7 +7,8 @@ use url::Url;
 use crate::{
   feed::{Feed, NormalizedPost, Post},
   server::{
-    EndpointParam, EndpointPrefix, endpoint::EndpointService, web::sprite,
+    DebugOptions, EndpointArgs, EndpointPrefix, endpoint::EndpointService,
+    web::sprite,
   },
   source::{FromScratch, Location, Source},
   util::relative_path,
@@ -17,21 +18,22 @@ pub async fn render_endpoint_page(
   endpoint: EndpointService,
   path: String,
   endpoint_prefix: &EndpointPrefix,
-  param: EndpointParam,
+  args: EndpointArgs,
+  debug: &DebugOptions,
   // (style, message)
   reload_message: Option<(&str, String)>,
 ) -> Markup {
   let feed_path = endpoint_prefix.endpoint_path(&path);
   let endpoint_page_path = relative_path(&format!("endpoint/{path}"));
   // render source control
-  let source = source_control_fragment(&path, endpoint.source(), &param);
+  let source = source_control_fragment(&path, endpoint.source(), &args);
 
   // render config
-  let config = render_config_fragment(&path, &param, &endpoint);
+  let config = render_config_fragment(&path, debug, &endpoint);
   let config_tags = render_config_header_tags(&endpoint);
 
   // render normalized feed
-  let feed = fetch_and_render_feed(endpoint, param).await;
+  let feed = fetch_and_render_feed(endpoint, args, debug).await;
 
   html! {
     (DOCTYPE)
@@ -113,10 +115,10 @@ pub async fn render_endpoint_page(
 fn source_control_fragment(
   path: &str,
   source: &Source,
-  param: &EndpointParam,
+  args: &EndpointArgs,
 ) -> Markup {
   match source {
-    Source::Remote(remote) => location_fragment(path, remote.location(), param),
+    Source::Remote(remote) => location_fragment(path, remote.location(), args),
     Source::Relative(url) => html! {div title="Source" .source { (url) }},
     Source::FromScratch(scratch) => from_scratch_fragment(scratch),
   }
@@ -125,7 +127,7 @@ fn source_control_fragment(
 fn location_fragment(
   path: &str,
   location: &Location,
-  param: &EndpointParam,
+  args: &EndpointArgs,
 ) -> Markup {
   match location {
     Location::Dynamic => html! {
@@ -135,7 +137,7 @@ fn location_fragment(
         type="text"
         name="source"
         placeholder="Source URL"
-        value=[param.source().map(url::Url::as_str)]
+        value=[args.source().map(url::Url::as_str)]
         hx-get=(endpoint_path)
         hx-trigger="keyup changed delay:500ms"
         hx-push-url="true"
@@ -148,7 +150,7 @@ fn location_fragment(
     Location::Url(url) => html! {div title="Source" .source { (url) }},
     Location::Templated(templated) => html! {
       div .source-template-container {
-        @let queries = param.extra_queries();
+        @let queries = args.extra_queries();
         (source_template_fragment(templated, path, queries));
       }
     },
@@ -237,17 +239,11 @@ fn render_config_header_tags(endpoint: &EndpointService) -> Markup {
 
 fn render_config_fragment(
   path: &str,
-  param: &EndpointParam,
+  debug: &DebugOptions,
   endpoint: &EndpointService,
 ) -> Markup {
   let config = endpoint.config();
-  let filter_enabled = |i| {
-    if let Some(f) = param.filter_skip() {
-      u8::from(f.allows_filter(i))
-    } else {
-      u8::from(true)
-    }
-  };
+  let filter_enabled = |i| u8::from(debug.filter_skip().allows_filter(i));
 
   html! {
     @if let Some(client) = &config.client {
@@ -318,13 +314,14 @@ fn render_config_fragment(
 
 async fn fetch_and_render_feed(
   endpoint: EndpointService,
-  params: EndpointParam,
+  args: EndpointArgs,
+  debug: &DebugOptions,
 ) -> Markup {
-  let mut context = endpoint.filter_context(&params);
+  let mut context = endpoint.filter_context(&args);
   context.enable_logging();
 
   html! {
-    @match endpoint.run_with_context(&mut context, params).await {
+    @match endpoint.run_with_context(&mut context, args, debug).await {
       Ok(feed) => (render_feed(feed, context.logs())),
       Err(e) => {
         div .flash.error {

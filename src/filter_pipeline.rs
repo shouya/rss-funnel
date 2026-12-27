@@ -6,7 +6,7 @@ use tracing::{debug, info};
 use crate::{
   error::{InFilter, InFilterConfig, Result},
   feed::Feed,
-  filter::{BoxedFilter, FeedFilter, FilterConfig, FilterContext},
+  filter::{BoxedFilter, FeedFilter, FilterConfig, FilterContext, FilterSkip},
   filter_cache::FilterCache,
   server::EndpointEnv,
 };
@@ -122,10 +122,21 @@ impl FilterPipeline {
   pub async fn run(
     &self,
     context: &mut FilterContext,
+    feed: Feed,
+  ) -> Result<Feed> {
+    self
+      .run_skipping(context, feed, &FilterSkip::default())
+      .await
+  }
+
+  pub async fn run_skipping(
+    &self,
+    context: &mut FilterContext,
     mut feed: Feed,
+    skip: &FilterSkip,
   ) -> Result<Feed> {
     for filter in self.filters.iter() {
-      if !context.allows_filter(filter.position) {
+      if !skip.allows_filter(filter.position) {
         continue;
       }
 

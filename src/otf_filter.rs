@@ -88,7 +88,7 @@ impl<'de> Deserialize<'de> for OtfAllowlist {
   }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct OnTheFlyFilterQuery {
   query: Vec<String>,
 }
