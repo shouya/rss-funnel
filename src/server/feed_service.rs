@@ -134,6 +134,7 @@ impl FeedService {
     &self.endpoint_prefix
   }
 
+  #[cfg(test)]
   pub async fn from_config(root_config: RootConfig) -> Result<Self> {
     Self::build(root_config, None).await
   }

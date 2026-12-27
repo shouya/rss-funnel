@@ -7,9 +7,8 @@ use url::Url;
 
 use crate::{
   error::Result,
-  filter::FilterSkip,
   js::JsConfig,
-  server::{self, EndpointConfig, EndpointPrefix, FeedService, ServerConfig},
+  server::{EndpointConfig, EndpointPrefix, ServerConfig},
   util::relative_path,
 };
 
@@ -28,9 +27,8 @@ enum SubCommand {
   /// Start the server
   Server(ServerConfig),
   HealthCheck(HealthCheckConfig),
-  /// Test an endpoint
-  // boxed because of the clippy::large_enum_variant warning
-  Test(Box<TestConfig>),
+  /// Check that the config file parses
+  Check(CheckConfig),
 }
 
 #[derive(Parser)]
@@ -46,35 +44,10 @@ struct HealthCheckConfig {
 }
 
 #[derive(Parser)]
-struct TestConfig {
+struct CheckConfig {
   /// Config file path
   #[clap(long, short, env = "RSS_FUNNEL_CONFIG")]
   config: Option<PathBuf>,
-  /// The endpoint to test
-  endpoint: String,
-  /// The source URL to use for the endpoint
-  #[clap(long, short)]
-  source: Option<Url>,
-  /// Limit the first N filter steps to run
-  #[clap(long, short)]
-  filter_skip: Option<usize>,
-  /// Limit the number of items in the feed
-  #[clap(long, short('n'))]
-  limit_posts: Option<usize>,
-  /// Don't print XML output (Useful for checking console.log in JS filters)
-  #[clap(long, short)]
-  quiet: bool,
-}
-
-impl TestConfig {
-  fn to_endpoint_args(&self) -> server::EndpointArgs {
-    server::EndpointArgs::from_source(self.source.clone())
-  }
-
-  fn to_debug_options(&self) -> server::DebugOptions {
-    let filter_skip = self.filter_skip.map(FilterSkip::upto);
-    server::DebugOptions::new(filter_skip.unwrap_or_default(), self.limit_posts)
-  }
 }
 
 #[derive(
@@ -112,18 +85,6 @@ impl RootConfig {
     Ok(root_config)
   }
 
-  fn get_endpoint(&self, endpoint: &str) -> Option<EndpointConfig> {
-    let target = endpoint.trim_start_matches('/');
-    self
-      .endpoints
-      .iter()
-      .find(|e| e.path_sans_slash() == target)
-      .cloned()
-  }
-
-  fn endpoints(&self) -> impl Iterator<Item = &EndpointConfig> {
-    self.endpoints.iter()
-  }
 }
 
 impl Cli {
@@ -133,13 +94,11 @@ impl Cli {
         let config = resolve_config(server_config.take_config(), self.config)?;
         server_config.run(config.as_deref()).await
       }
-      SubCommand::Test(test_config) => {
-        let config = resolve_config(test_config.config.clone(), self.config)?
-          .ok_or_else(|| {
-          anyhow::anyhow!("config file is required for endpoint testing")
-        })?;
-        let feed_defn = RootConfig::load_from_file(&config)?;
-        test_endpoint(feed_defn, &test_config).await;
+      SubCommand::Check(check_config) => {
+        let config = resolve_config(check_config.config, self.config)?
+          .ok_or_else(|| anyhow::anyhow!("config file is required"))?;
+        RootConfig::load_from_file(&config)?;
+        eprintln!("{} is valid", config.display());
         Ok(())
       }
       SubCommand::HealthCheck(health_check_config) => {
@@ -172,37 +131,6 @@ fn resolve_config(
     }
     (Some(path), None) => Ok(Some(path)),
     (None, None) => Ok(None),
-  }
-}
-
-async fn test_endpoint(feed_defn: RootConfig, test_config: &TestConfig) {
-  let target = test_config.endpoint.trim_start_matches('/');
-  if feed_defn.get_endpoint(target).is_none() {
-    let endpoints: Vec<_> =
-      feed_defn.endpoints().map(|e| e.path.clone()).collect();
-    eprintln!(
-      "endpoint {} not found (available endpoints: {:?})",
-      test_config.endpoint, endpoints
-    );
-    return;
-  }
-  let feed_service = FeedService::from_config(feed_defn)
-    .await
-    .expect("failed to build feed service");
-  let endpoint_service = feed_service
-    .get_endpoint(target)
-    .await
-    .expect("endpoint disappeared after lookup");
-  let args = test_config.to_endpoint_args();
-  let debug = test_config.to_debug_options();
-  let mut context = endpoint_service.filter_context(&args);
-  let feed = endpoint_service
-    .run_with_context(&mut context, args, &debug)
-    .await
-    .expect("failed to call endpoint service");
-
-  if !test_config.quiet {
-    println!("{}", feed.serialize(true).expect("failed serializing feed"));
   }
 }
 
@@ -260,33 +188,23 @@ mod tests {
   }
 
   #[test]
-  fn parse_test_config_both_positions() {
-    let after = Cli::try_parse_from([
-      "rss-funnel",
-      "test",
-      "-c",
-      "funnel.yaml",
-      "/hn.xml",
-    ])
-    .unwrap();
+  fn parse_check_config_both_positions() {
+    let after =
+      Cli::try_parse_from(["rss-funnel", "check", "-c", "funnel.yaml"])
+        .unwrap();
     assert!(after.config.is_none());
-    let SubCommand::Test(test) = after.subcmd else {
-      panic!("expected test subcommand");
+    let SubCommand::Check(check) = after.subcmd else {
+      panic!("expected check subcommand");
     };
-    assert_eq!(test.config, Some(PathBuf::from("funnel.yaml")));
+    assert_eq!(check.config, Some(PathBuf::from("funnel.yaml")));
 
-    let before = Cli::try_parse_from([
-      "rss-funnel",
-      "-c",
-      "funnel.yaml",
-      "test",
-      "/hn.xml",
-    ])
-    .unwrap();
+    let before =
+      Cli::try_parse_from(["rss-funnel", "-c", "funnel.yaml", "check"])
+        .unwrap();
     assert_eq!(before.config, Some(PathBuf::from("funnel.yaml")));
-    let SubCommand::Test(test) = before.subcmd else {
-      panic!("expected test subcommand");
+    let SubCommand::Check(check) = before.subcmd else {
+      panic!("expected check subcommand");
     };
-    assert!(test.config.is_none());
+    assert!(check.config.is_none());
   }
 }

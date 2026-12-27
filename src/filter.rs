@@ -38,11 +38,6 @@ pub struct FilterSkip {
 }
 
 impl FilterSkip {
-  pub(crate) fn upto(n: usize) -> Self {
-    let indices = (0..n).collect::<HashSet<usize>>();
-    Self { indices }
-  }
-
   pub fn allows_filter(&self, index: usize) -> bool {
     !self.indices.contains(&index)
   }

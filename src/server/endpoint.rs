@@ -230,13 +230,6 @@ impl EndpointArgs {
     })
   }
 
-  pub fn from_source(source: Option<Url>) -> Self {
-    Self {
-      source,
-      ..Self::default()
-    }
-  }
-
   pub fn source(&self) -> Option<&Url> {
     self.source.as_ref()
   }
@@ -246,7 +239,7 @@ impl EndpointArgs {
   }
 }
 
-// Only the inspector and the CLI build these, never a public request.
+// Only the authenticated inspector builds these, never a public request.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct DebugOptions {
   #[serde(default)]
@@ -257,13 +250,6 @@ pub struct DebugOptions {
 
 impl DebugOptions {
   pub const FIELDS: &'static [&'static str] = &["filter_skip", "limit_posts"];
-
-  pub fn new(filter_skip: FilterSkip, limit_posts: Option<usize>) -> Self {
-    Self {
-      filter_skip,
-      limit_posts,
-    }
-  }
 
   pub fn from_query(query: &str) -> Result<Self> {
     parse_query(query)
