@@ -8,6 +8,7 @@ use url::Url;
 use crate::{
   error::Result,
   js::JsConfig,
+  secret::Secret,
   server::{EndpointConfig, EndpointPrefix, ServerConfig},
   util::relative_path,
 };
@@ -66,8 +67,7 @@ pub struct RootConfig {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuthConfig {
   pub username: String,
-  #[serde(skip_serializing)]
-  pub password: String,
+  pub password: Secret,
 }
 
 impl RootConfig {

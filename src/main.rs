@@ -7,6 +7,7 @@ mod filter;
 mod filter_pipeline;
 mod js;
 mod otf_filter;
+mod secret;
 mod server;
 mod source;
 mod util;

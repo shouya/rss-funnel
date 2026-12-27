@@ -597,7 +597,7 @@ mod tests {
     RootConfig {
       auth: Some(AuthConfig {
         username: "admin".to_string(),
-        password: "secret".to_string(),
+        password: crate::secret::Secret::literal("secret"),
       }),
       endpoint_prefix: EndpointPrefix::parse("/feeds").unwrap(),
       endpoints: vec![scratch_endpoint("/tech/hn.xml")],

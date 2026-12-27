@@ -65,7 +65,7 @@ impl SessionSigner {
     let mut hasher = blake3::Hasher::new_keyed(&self.inner.key);
     hasher.update(&epoch.to_le_bytes());
     hasher.update(&expires_at.to_le_bytes());
-    for field in [&auth.username, &auth.password] {
+    for field in [auth.username.as_str(), auth.password.expose()] {
       hasher.update(&(field.len() as u64).to_le_bytes());
       hasher.update(field.as_bytes());
     }
@@ -76,7 +76,7 @@ impl SessionSigner {
 impl AuthConfig {
   pub fn matches(&self, username: &str, password: &str) -> bool {
     let user_ok = ct_eq(&self.username, username);
-    let pass_ok = ct_eq(&self.password, password);
+    let pass_ok = ct_eq(self.password.expose(), password);
     user_ok & pass_ok
   }
 }
@@ -98,7 +98,7 @@ mod tests {
   fn auth(password: &str) -> AuthConfig {
     AuthConfig {
       username: "admin".to_string(),
-      password: password.to_string(),
+      password: crate::secret::Secret::literal(password),
     }
   }
 

@@ -17,6 +17,7 @@ use url::Url;
 
 use crate::{
   client::{Client, ClientConfig, EgressDeniedError, EgressPolicy},
+  secret::Secret,
   util::relative_path,
 };
 
@@ -62,7 +63,7 @@ impl CachedClient {
     }
 
     let client_config = ClientConfig {
-      proxy: key.clone(),
+      proxy: key.clone().map(Secret::literal),
       ..Default::default()
     };
     let client = client_config

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 use url::Url;
 
-use crate::error::Result;
+use crate::{error::Result, secret::Secret};
 
 pub use self::cache::Response;
 use self::cache::ResponseCache;
@@ -50,10 +50,10 @@ pub struct ClientConfig {
   pub accept_language: Option<String>,
   /// The "cookie" header to send with requests (Deprecated, specify "cookie" field instead)
   #[serde(default)]
-  pub set_cookie: Option<String>,
+  pub set_cookie: Option<Secret>,
   /// The "cookie" header to send with requests
   #[serde(default)]
-  pub cookie: Option<String>,
+  pub cookie: Option<Secret>,
   /// The "referer" header to send with requests
   #[serde(default)]
   pub referer: Option<String>,
@@ -79,7 +79,7 @@ pub struct ClientConfig {
   /// The proxy to use for requests
   /// (Format: "http://user:pass@host:port", "socks5://user:pass@host:port")
   #[serde(default)]
-  pub proxy: Option<String>,
+  pub proxy: Option<Secret>,
 }
 
 impl ClientConfig {
@@ -101,9 +101,9 @@ impl ClientConfig {
     }
 
     if let Some(cookie) = &self.cookie {
-      header_map.append("Cookie", cookie.try_into()?);
+      header_map.append("Cookie", cookie.expose().try_into()?);
     } else if let Some(set_cookie) = &self.set_cookie {
-      header_map.append("Cookie", set_cookie.try_into()?);
+      header_map.append("Cookie", set_cookie.expose().try_into()?);
     }
 
     if let Some(referer) = &self.referer {
@@ -122,7 +122,7 @@ impl ClientConfig {
     builder = builder.timeout(self.timeout.unwrap_or(default_timeout));
 
     if let Some(proxy) = &self.proxy {
-      builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+      builder = builder.proxy(reqwest::Proxy::all(proxy.expose())?);
     } else {
       builder = builder.no_proxy();
     }
@@ -148,7 +148,9 @@ impl ClientConfig {
   ) -> Result<Client> {
     let client = self
       .to_builder()?
-      .dns_resolver(policy.dns_resolver(self.proxy.as_deref()))
+      .dns_resolver(
+        policy.dns_resolver(self.proxy.as_ref().map(Secret::expose)),
+      )
       .redirect(policy.redirect_policy())
       .build()?;
     let inner = Arc::new(ClientInner {
