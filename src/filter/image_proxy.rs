@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -8,6 +8,7 @@ use super::{FeedFilter, FeedFilterConfig, FilterContext};
 use crate::{
   error::{AppBaseNotSet, Result},
   feed::Feed,
+  server::image_proxy::Profile,
   util::normalize_app_base,
 };
 
@@ -33,9 +34,10 @@ impl Config {
       ProxySettings::External(settings) => {
         ResolvedProxySettings::External(settings)
       }
-      ProxySettings::Internal(proxy) => {
+      ProxySettings::Internal(config) => {
         let app_base = app_base.map(normalize_app_base).ok_or(AppBaseNotSet)?;
-        ResolvedProxySettings::Internal { proxy, app_base }
+        let profile = Profile::register(config)?;
+        ResolvedProxySettings::Internal { profile, app_base }
       }
     };
 
@@ -58,7 +60,7 @@ enum ProxySettings {
 enum ResolvedProxySettings {
   External(ExternalProxySettings),
   Internal {
-    proxy: crate::server::image_proxy::Config,
+    profile: Arc<Profile>,
     app_base: Url,
   },
 }
@@ -79,8 +81,8 @@ impl ResolvedProxySettings {
 
         format!("{base}{image_url}")
       }
-      ResolvedProxySettings::Internal { proxy, app_base } => {
-        let query = proxy.to_query(image_url.as_str());
+      ResolvedProxySettings::Internal { profile, app_base } => {
+        let query = profile.to_query(image_url.as_str());
         match app_base.join(&format!("{IMAGE_PROXY_ROUTE}?{query}")) {
           Ok(url) => url.to_string(),
           Err(e) => {
@@ -251,7 +253,7 @@ mod test {
       <img class="proxy" src="http://a3.com/a.jpg">
     "#;
 
-    let actual = filter.rewrite_html(html).unwrap();
+    let actual = rewrite_unsigned(&filter, html);
     assert_eq!(actual, expected);
   }
 
@@ -284,7 +286,7 @@ mod test {
                    http://a3.com/a.jpg">
     "#;
 
-    let actual = filter.rewrite_html(html).unwrap();
+    let actual = rewrite_unsigned(&filter, html);
     assert_eq!(squeeze_spaces(&actual), squeeze_spaces(expected));
   }
 
@@ -298,7 +300,7 @@ mod test {
   fn test_internal_proxy_normalizes_trailing_slash() {
     let filter = filter_fixture("https://app.com/rss");
     let html = r#"<img class="proxy" src="http://a1.com/a.jpg">"#;
-    let actual = filter.rewrite_html(html).unwrap();
+    let actual = rewrite_unsigned(&filter, html);
     assert_eq!(
       actual,
       r#"<img class="proxy" src="https://app.com/rss/image?url=http%3A%2F%2Fa1.com%2Fa.jpg">"#
@@ -331,14 +333,21 @@ mod test {
   }
 
   fn config_fixture() -> Config {
-    let proxy_conf =
-      crate::server::image_proxy::Config::default().without_signature();
+    let proxy_conf = crate::server::image_proxy::Config::default();
 
     Config {
       domains: Some(vec!["a1.com".to_string(), "a2.com".to_string()]),
       selector: Some("img.proxy".to_string()),
       settings: ProxySettings::Internal(proxy_conf),
     }
+  }
+
+  // The profile id and signature depend on a random key.
+  fn rewrite_unsigned(filter: &ImageProxy, html: &str) -> String {
+    let rewritten = filter.rewrite_html(html).unwrap();
+    let signed =
+      regex::Regex::new("p=[0-9a-f]{32}&|&sig=[0-9a-f]{64}").unwrap();
+    signed.replace_all(&rewritten, "").into_owned()
   }
 
   fn squeeze_spaces(s: &str) -> String {

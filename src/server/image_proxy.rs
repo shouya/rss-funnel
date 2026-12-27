@@ -1,14 +1,10 @@
 use std::{
-  hash::Hash,
-  num::NonZeroUsize,
-  sync::{Arc, Mutex, PoisonError},
+  collections::HashMap,
+  sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
-use axum::{
-  Extension, Router, body::Body, extract::Query, response::IntoResponse,
-};
+use axum::{Router, body::Body, extract::Query, response::IntoResponse};
 use http::HeaderValue;
-use lru::LruCache;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tower_http::cors::CorsLayer;
@@ -21,11 +17,7 @@ use crate::{
   util::relative_path,
 };
 
-const IMAGE_CLIENT_CACHE_CAP: usize = 8;
-
-lazy_static::lazy_static! {
-  static ref SIGN_KEY: Box<[u8]> = init_sign_key();
-}
+static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
 
 pub fn router() -> Router {
   let image_proxy_path = relative_path("image");
@@ -39,51 +31,110 @@ pub fn router() -> Router {
   Router::new()
     .route("/image", axum::routing::get(handler))
     .layer(cors)
-    .layer(Extension(CachedClient::new()))
 }
 
-#[derive(Clone)]
-struct CachedClient {
-  inner: Arc<Mutex<LruCache<Option<String>, Client>>>,
+/// The server-side settings an image URL names by id, so the URL never
+/// carries the settings themselves.
+pub struct Profile {
+  id: String,
+  config: Config,
+  client: Client,
 }
 
-impl CachedClient {
+impl Profile {
+  pub fn register(config: Config) -> Result<Arc<Self>> {
+    REGISTRY.register(config)
+  }
+
+  pub fn to_query(&self, image_url: &str) -> String {
+    let sig = REGISTRY.signature(&self.id, image_url);
+    let id = &self.id;
+    let image_url = urlencoding::encode(image_url);
+    format!("p={id}&url={image_url}&sig={}", sig.to_hex())
+  }
+}
+
+// Holds only weak entries, so a profile dies with the last filter that uses it.
+struct Registry {
+  id_key: [u8; 32],
+  sig_key: [u8; 32],
+  live: Mutex<HashMap<String, Weak<Profile>>>,
+}
+
+impl Registry {
   fn new() -> Self {
-    let cap = NonZeroUsize::new(IMAGE_CLIENT_CACHE_CAP).unwrap();
+    let raw_key = init_sign_key();
     Self {
-      inner: Arc::new(Mutex::new(LruCache::new(cap))),
+      id_key: blake3::derive_key("rss-funnel image proxy profile id", &raw_key),
+      sig_key: blake3::derive_key("rss-funnel image proxy signature", &raw_key),
+      live: Mutex::default(),
     }
   }
 
-  fn get(&self, proxy: Option<&str>) -> Result<Client> {
-    let key = proxy.map(str::to_owned);
-    let mut cache = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(client) = cache.get(&key) {
-      return Ok(client.clone());
+  fn register(&self, config: Config) -> Result<Arc<Profile>> {
+    let id = self.profile_id(&config);
+    let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(profile) = live.get(&id).and_then(Weak::upgrade) {
+      return Ok(profile);
     }
 
-    let client_config = ClientConfig {
-      proxy: key.clone().map(Secret::literal),
-      ..Default::default()
+    live.retain(|_, profile| profile.strong_count() > 0);
+    let client = config.build_client()?;
+    let profile = Arc::new(Profile {
+      id: id.clone(),
+      config,
+      client,
+    });
+    live.insert(id, Arc::downgrade(&profile));
+    Ok(profile)
+  }
+
+  fn lookup(&self, id: &str) -> Option<Arc<Profile>> {
+    let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+    live.get(id).and_then(Weak::upgrade)
+  }
+
+  // Keyed, so the id reveals nothing about the proxy credentials.
+  fn profile_id(&self, config: &Config) -> String {
+    let proxy = config.proxy.as_ref().map(Secret::expose);
+    let identity = (&config.referer, &config.user_agent, proxy);
+    let bytes = serde_json::to_vec(&identity).expect("identity serializes");
+    let hash = blake3::keyed_hash(&self.id_key, &bytes);
+    hash.to_hex()[..32].to_string()
+  }
+
+  fn signature(&self, profile_id: &str, image_url: &str) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new_keyed(&self.sig_key);
+    for field in [profile_id, image_url] {
+      hasher.update(&(field.len() as u64).to_le_bytes());
+      hasher.update(field.as_bytes());
+    }
+    hasher.finalize()
+  }
+
+  fn verify(&self, profile_id: &str, image_url: &str, sig: &str) -> bool {
+    let Ok(sig) = blake3::Hash::from_hex(sig) else {
+      return false;
     };
-    let client = client_config
-      .build_standalone(EgressPolicy::public_only())
-      .map_err(Error::Client)?;
-    cache.put(key, client.clone());
-    Ok(client)
+    // blake3::Hash compares in constant time.
+    sig == self.signature(profile_id, image_url)
   }
 }
 
-#[derive(Default, Debug, Deserialize, PartialEq, Eq)]
+fn init_sign_key() -> Vec<u8> {
+  if let Ok(key) = std::env::var("RSS_FUNNEL_IMAGE_PROXY_SIGN_KEY") {
+    return key.into_bytes();
+  }
+
+  rand::random::<[u8; 32]>().to_vec()
+}
+
+#[derive(Deserialize)]
 struct ProxyQuery {
+  #[serde(rename = "p")]
+  profile_id: String,
   #[serde(rename = "url")]
   image_url: String,
-  #[serde(default, flatten)]
-  config: Config,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-struct SignatureQuery {
   #[serde(default)]
   sig: Option<String>,
 }
@@ -106,11 +157,13 @@ pub enum Error {
   MissingSignature,
   #[error("Bad signature")]
   BadSignature,
+  #[error("Unknown image proxy profile")]
+  UnknownProfile,
 }
 
 impl IntoResponse for Error {
   fn into_response(self) -> http::Response<Body> {
-    use Error::{BadSignature, EgressDenied, MissingSignature};
+    use Error::{BadSignature, EgressDenied, MissingSignature, UnknownProfile};
     warn!("{:?}", &self);
 
     match &self {
@@ -119,6 +172,9 @@ impl IntoResponse for Error {
       }
       BadSignature | EgressDenied(_) => {
         (http::StatusCode::FORBIDDEN, self.to_string()).into_response()
+      }
+      UnknownProfile => {
+        (http::StatusCode::NOT_FOUND, self.to_string()).into_response()
       }
       _ => (http::StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
         .into_response(),
@@ -129,41 +185,37 @@ impl IntoResponse for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 async fn handler(
-  Extension(client): Extension<CachedClient>,
-  Query(ProxyQuery { image_url, config }): Query<ProxyQuery>,
-  Query(SignatureQuery { sig }): Query<SignatureQuery>,
+  Query(query): Query<ProxyQuery>,
   client_req: http::Request<Body>,
 ) -> Result<impl IntoResponse> {
+  let ProxyQuery {
+    profile_id,
+    image_url,
+    sig,
+  } = query;
   let sig = sig.ok_or(Error::MissingSignature)?;
-  let expected_sig = signature(&config, &image_url, &SIGN_KEY);
-  if sig != expected_sig {
+  if !REGISTRY.verify(&profile_id, &image_url, &sig) {
     return Err(Error::BadSignature);
   }
+  let profile = REGISTRY.lookup(&profile_id).ok_or(Error::UnknownProfile)?;
 
-  let client = client.get(config.proxy.as_deref())?;
   let url = Url::parse(&image_url)?;
   let mut proxy_req = reqwest::Request::new(reqwest::Method::GET, url);
 
-  let user_agent = config.user_agent.unwrap_or_default();
-  if let Some(user_agent) = user_agent.calc_value(&client_req)? {
+  let config = &profile.config;
+  if let Some(user_agent) = config.user_agent.calc_value(&client_req)? {
     proxy_req
       .headers_mut()
       .insert(reqwest::header::USER_AGENT, user_agent.parse()?);
   }
-  let referer = config.referer.unwrap_or_default();
-  if let Some(referer) = referer.calc_value(&image_url)? {
+  if let Some(referer) = config.referer.calc_value(&image_url)? {
     proxy_req
       .headers_mut()
       .insert(reqwest::header::REFERER, referer.parse()?);
   }
 
-  let res = client.request_streaming(proxy_req).await.map_err(|err| {
-    if let Some(denied) = err.downcast_ref::<EgressDeniedError>() {
-      Error::EgressDenied(denied.clone())
-    } else {
-      Error::Client(err)
-    }
-  })?;
+  let res = profile.client.request_streaming(proxy_req).await;
+  let res = res.map_err(fetch_error)?;
   let res: http::Response<_> = res.into();
   let (mut parts, mut body) = res.into_parts();
 
@@ -176,6 +228,13 @@ async fn handler(
   let res = http::Response::from_parts(parts, body);
 
   Ok(res)
+}
+
+fn fetch_error(err: anyhow::Error) -> Error {
+  let Some(denied) = err.downcast_ref::<EgressDeniedError>() else {
+    return Error::Client(err);
+  };
+  Error::EgressDenied(denied.clone())
 }
 
 /// Indicate what goes in the referer header when requesting the image url
@@ -244,86 +303,23 @@ impl UserAgent {
   Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Default,
 )]
 pub struct Config {
-  referer: Option<Referer>,
-  user_agent: Option<UserAgent>,
-  proxy: Option<String>,
-
-  #[cfg(test)]
-  #[serde(skip, default)]
-  no_signature: bool,
+  #[serde(default)]
+  referer: Referer,
+  #[serde(default)]
+  user_agent: UserAgent,
+  proxy: Option<Secret>,
 }
 
 impl Config {
-  pub fn to_query(&self, image_url: &str) -> String {
-    let sig = signature(self, image_url, &SIGN_KEY);
-
-    let mut params = vec![];
-
-    if let Some(referer) = &self.referer {
-      let referer = match referer {
-        Referer::None => "none",
-        Referer::ImageUrl => "image_url",
-        Referer::ImageUrlDomain => "image_url_domain",
-        Referer::Fixed(s) => &urlencoding::encode(s),
-      };
-      params.push(format!("referer={referer}"));
-    }
-
-    if let Some(user_agent) = &self.user_agent {
-      let user_agent = match user_agent {
-        UserAgent::None => "none",
-        UserAgent::Transparent => "transparent",
-        UserAgent::Fixed(s) => &urlencoding::encode(s),
-      };
-      params.push(format!("user_agent={user_agent}"));
-    }
-
-    if let Some(proxy) = &self.proxy {
-      let proxy = &urlencoding::encode(proxy);
-      params.push(format!("proxy={proxy}"));
-    }
-
-    let image_url = &urlencoding::encode(image_url);
-    params.push(format!("url={image_url}"));
-
-    #[cfg(test)]
-    if !self.no_signature {
-      params.push(format!("sig={sig}"));
-    }
-
-    #[cfg(not(test))]
-    params.push(format!("sig={sig}"));
-
-    params.join("&")
+  fn build_client(&self) -> Result<Client> {
+    let client_config = ClientConfig {
+      proxy: self.proxy.clone(),
+      ..Default::default()
+    };
+    client_config
+      .build_standalone(EgressPolicy::public_only())
+      .map_err(Error::Client)
   }
-
-  #[cfg(test)]
-  pub(crate) fn without_signature(mut self) -> Self {
-    self.no_signature = true;
-    self
-  }
-}
-
-fn init_sign_key() -> Box<[u8]> {
-  if let Ok(key) = std::env::var("RSS_FUNNEL_IMAGE_PROXY_SIGN_KEY") {
-    return key.into_bytes().into_boxed_slice();
-  }
-
-  Box::new(rand::random::<[u8; 32]>())
-}
-
-fn signature(config: &Config, url: &str, key: &[u8]) -> String {
-  let mut hasher = blake3::Hasher::new();
-  hasher.update(b"=key=");
-  hasher.update(key);
-  hasher.update(b"=config=");
-  let config_bytes =
-    serde_json::to_vec(config).expect("failed to serialize config");
-  hasher.update(&config_bytes);
-  hasher.update(b"=url=");
-  hasher.update(url.as_bytes());
-  let hash = hasher.finalize();
-  hash.to_hex().as_str()[..16].to_string()
 }
 
 #[cfg(test)]
@@ -343,7 +339,7 @@ mod test {
     }))
     .unwrap();
     let expected = Config {
-      referer: Some(Referer::None),
+      referer: Referer::None,
       ..Default::default()
     };
     assert_eq!(parsed, expected);
@@ -353,7 +349,7 @@ mod test {
     }))
     .unwrap();
     let expected = Config {
-      referer: Some(Referer::ImageUrlDomain),
+      referer: Referer::ImageUrlDomain,
       ..Default::default()
     };
     assert_eq!(parsed, expected);
@@ -363,20 +359,76 @@ mod test {
     }))
     .unwrap();
     let expected = Config {
-      referer: Some(Referer::Fixed("http://example.com".to_string())),
+      referer: Referer::Fixed("http://example.com".to_string()),
       ..Default::default()
     };
     assert_eq!(parsed, expected);
   }
 
+  fn get(query: &str) -> http::Request<Body> {
+    http::Request::get(format!("/image?{query}"))
+      .body(Body::empty())
+      .unwrap()
+  }
+
   #[tokio::test]
   async fn image_proxy_denies_local_ips() {
-    let app = router();
-    let query = Config::default().to_query("http://127.0.0.1:1/img.png");
-    let req = http::Request::get(format!("/image?{query}"))
-      .body(Body::empty())
-      .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
+    let profile = Profile::register(Config::default()).unwrap();
+    let query = profile.to_query("http://127.0.0.1:1/img.png");
+    let resp = router().oneshot(get(&query)).await.unwrap();
     assert_eq!(resp.status(), http::StatusCode::FORBIDDEN);
+  }
+
+  #[tokio::test]
+  async fn image_proxy_rejects_bad_signature() {
+    let profile = Profile::register(Config::default()).unwrap();
+    let query = profile.to_query("http://example.com/a.png");
+    let query = query.replace("a.png", "b.png");
+    let resp = router().oneshot(get(&query)).await.unwrap();
+    assert_eq!(resp.status(), http::StatusCode::FORBIDDEN);
+  }
+
+  #[tokio::test]
+  async fn dropped_profile_is_unknown() {
+    let config = Config {
+      referer: Referer::Fixed("http://dropped.example".to_string()),
+      ..Default::default()
+    };
+    let profile = Profile::register(config).unwrap();
+    let query = profile.to_query("http://example.com/a.png");
+    drop(profile);
+    let resp = router().oneshot(get(&query)).await.unwrap();
+    assert_eq!(resp.status(), http::StatusCode::NOT_FOUND);
+  }
+
+  #[test]
+  fn query_hides_proxy() {
+    let config = Config {
+      proxy: Some(Secret::literal("http://user:hunter2@127.0.0.1:3128")),
+      ..Default::default()
+    };
+    let profile = Profile::register(config).unwrap();
+    let query = profile.to_query("http://example.com/a.png");
+    assert!(!query.contains("hunter2"));
+    assert!(!query.contains("3128"));
+  }
+
+  #[test]
+  fn explicit_default_shares_profile() {
+    let explicit: Config = serde_json::from_value(json!({
+      "referer": "image_url",
+      "user_agent": "transparent"
+    }))
+    .unwrap();
+    let a = Profile::register(explicit).unwrap();
+    let b = Profile::register(Config::default()).unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+  }
+
+  #[test]
+  fn same_config_shares_profile() {
+    let a = Profile::register(Config::default()).unwrap();
+    let b = Profile::register(Config::default()).unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
   }
 }
