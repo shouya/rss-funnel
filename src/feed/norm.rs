@@ -30,7 +30,7 @@ impl NormalizedPost {
       title: Some(self.title),
       link: Some(self.link),
       description: self.body,
-      pub_date: self.date.map(|d| d.to_rfc3339()),
+      pub_date: self.date.map(|d| d.to_rfc2822()),
       author: self.author,
       guid: Some(guid),
       ..Default::default()
@@ -80,5 +80,25 @@ impl NormalizedPost {
       }),
       ..Default::default()
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::feed::Post;
+
+  #[test]
+  fn rss_item_date_reads_back() {
+    let date =
+      DateTime::parse_from_rfc3339("2024-08-06T12:34:56+02:00").unwrap();
+    let post = NormalizedPost {
+      date: Some(date),
+      ..Default::default()
+    };
+
+    let item = Post::Rss(post.into_rss_item());
+
+    assert_eq!(item.pub_date(), Some(date));
   }
 }
