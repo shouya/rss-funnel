@@ -154,7 +154,7 @@ impl FeedFilter for Merge {
 
     for new_feed in new_feeds {
       let new_feed = self.filter_pipeline.run(ctx, new_feed).await?;
-      feed.merge(new_feed)?;
+      feed.merge(new_feed);
     }
 
     for (source, error) in errors {
@@ -256,6 +256,31 @@ mod test {
           || titles[1] == format!("{} (modified)", titles[0])
       );
     }
+  }
+
+  #[tokio::test]
+  async fn test_merge_converts_to_main_format() {
+    let config = r#"
+      !endpoint
+      path: /feed.xml
+      source: fixture:///minimal_rss_20.xml
+      filters:
+        - merge:
+            - fixture:///sample_atom.xml
+            - fixture:///json_feed.json?content_type=application/feed+json
+    "#;
+
+    let mut feed = fetch_endpoint(config, "").await;
+    assert_eq!(feed.format(), crate::feed::FeedFormat::Rss);
+
+    let titles: Vec<String> = feed
+      .take_posts()
+      .iter()
+      .filter_map(|post| post.title().map(String::from))
+      .collect();
+    assert!(titles.contains(&"Item 1".to_string()));
+    assert!(titles.contains(&"Episode 2".to_string()));
+    assert!(titles.len() > 3);
   }
 
   #[tokio::test]

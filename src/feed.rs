@@ -261,7 +261,8 @@ impl Feed {
     }
   }
 
-  pub fn merge(&mut self, other: Feed) -> Result<()> {
+  pub fn merge(&mut self, other: Feed) {
+    let other = other.into_format(self.format());
     match (self, other) {
       (Feed::Rss(channel), Feed::Rss(other)) => {
         channel.namespaces.extend(other.namespaces);
@@ -274,13 +275,8 @@ impl Feed {
       (Feed::JsonFeed(feed), Feed::JsonFeed(other)) => {
         feed.items.extend(other.items);
       }
-      (this, other) => {
-        let (this, other) = (this.format().as_str(), other.format().as_str());
-        anyhow::bail!("cannot merge {other} into {this}");
-      }
+      _ => unreachable!("into_format returns the requested format"),
     }
-
-    Ok(())
   }
 
   // reorder the entries in a feed so that the newest ones come first
