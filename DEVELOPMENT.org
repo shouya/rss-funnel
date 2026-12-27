@@ -8,6 +8,9 @@ RUST_BACKTRACE=1 cargo watch -c -x 'run -- server -c ~/.config/rss-funnel/funnel
 
 * Building the project
 
+The web UI embeds third-party files that are not in the repo. Fetch them once before the first build.
+
 #+begin_src bash
+scripts/fetch-vendor.sh
 cargo build --release
 #+end_src

@@ -17,7 +17,7 @@
         fenixPkgs = fenix.packages.${system};
         toolchain = fenixPkgs.fromToolchainFile {
           file = ./rust-toolchain.toml;
-          sha256 = "sha256-W3A3rtdDaQW5yOvFr5JVTfngRUCKKUqPCPIW/3aH0nM=";
+          sha256 = "sha256-t1CsQqHaN+T3yycrJ5JtzP14MqXFAuxXBqS7nG4fRB8=";
         };
         craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
         src = lib.fileset.toSource {
@@ -29,6 +29,15 @@
           ];
         };
 
+        # Runs the same script as other builds, so the per-file hashes have one owner.
+        vendor = pkgs.runCommand "rss-funnel-vendor" {
+          nativeBuildInputs = [pkgs.curl];
+          SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+          outputHashMode = "recursive";
+          outputHashAlgo = "sha256";
+          outputHash = "sha256-grjmUeaEPFyd+hnnFr7blsOqM6uR3Y5hUFKaCtkV3Fg=";
+        } "sh ${./scripts/fetch-vendor.sh} $out";
+
         depsArgs = {
           inherit src;
           strictDeps = true;
@@ -37,6 +46,10 @@
         buildArgs = depsArgs // {
           cargoArtifacts = craneLib.buildDepsOnly depsArgs;
           cargoTestCommand = "cargo test --profile release --features _test-offline";
+          preBuild = ''
+            mkdir -p static/vendor
+            cp ${vendor}/* static/vendor/
+          '';
         };
 
         rss-funnel = craneLib.buildPackage buildArgs;

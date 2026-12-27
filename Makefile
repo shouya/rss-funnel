@@ -12,6 +12,7 @@ PLATFORM_aarch64-unknown-linux-musl = linux/arm64/v8
 SOURCES := $(wildcard **/*.rs) Cargo.toml Cargo.lock
 
 .PHONY: \
+	vendor \
 	$(IMAGE_NAME)\:$(VERSION) \
 	$(IMAGE_NAME)\:latest \
 	$(IMAGE_NAME)\:nightly \
@@ -28,15 +29,18 @@ SOURCES := $(wildcard **/*.rs) Cargo.toml Cargo.lock
 print-version:
 	@echo $(IMAGE_NAME):$(VERSION)
 
-target/x86_64-unknown-linux-musl/release/$(APP_NAME): $(SOURCES)
+vendor:
+	scripts/fetch-vendor.sh
+
+target/x86_64-unknown-linux-musl/release/$(APP_NAME): $(SOURCES) | vendor
 	cross build --release --target x86_64-unknown-linux-musl
 
-target/aarch64-unknown-linux-musl/release/$(APP_NAME): $(SOURCES)
+target/aarch64-unknown-linux-musl/release/$(APP_NAME): $(SOURCES) | vendor
 # https://github.com/cross-rs/cross/issues/724
 	cargo clean
 	cross build --release --target aarch64-unknown-linux-musl
 
-target/arm-unknown-linux-gnueabihf/release/$(APP_NAME): $(SOURCES)
+target/arm-unknown-linux-gnueabihf/release/$(APP_NAME): $(SOURCES) | vendor
 	cargo clean
 	cross build --release --target arm-unknown-linux-gnueabihf --features bindgen
 

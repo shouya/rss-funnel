@@ -1,3 +1,4 @@
 /target
 /.cache/
 /.pnpm-store/
+/static/vendor/

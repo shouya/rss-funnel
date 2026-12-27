@@ -26,6 +26,7 @@ use super::{DebugOptions, EndpointArgs, feed_service::FeedService};
 #[folder = "static/"]
 #[include = "*.js"]
 #[include = "*.css"]
+#[exclude = "vendor/*"]
 struct Asset;
 
 impl Asset {
@@ -55,6 +56,7 @@ pub fn router() -> Router {
       routing::get(handle_endpoint).post(handle_endpoint_reload),
     )
     .route("/sprite.svg", routing::get(handle_sprite))
+    .route("/vendor/{name}", routing::get(handle_vendor))
     .layer(Extension(LoginRateLimiter::default()))
     .layer(middleware::from_fn(require_auth_configured))
 }
@@ -74,6 +76,43 @@ async fn require_auth_configured(
 async fn handle_sprite() -> impl IntoResponse {
   let svg = include_str!("../../static/sprite.svg");
   (StatusCode::OK, [("Content-Type", "image/svg+xml")], svg)
+}
+
+macro_rules! vendor_files {
+  ($($name:literal => $content_type:expr),* $(,)?) => {
+    &[$(($name, $content_type, include_str!(concat!("../../static/vendor/", $name)))),*]
+  };
+}
+
+// Version-named, so a client may cache them for good.
+const VENDOR_FILES: &[(&str, &str, &str)] = vendor_files![
+  "htmx-2.0.1.min.js" => "text/javascript",
+  "prism-1.30.0-core.min.js" => "text/javascript",
+  "prism-1.30.0-markup.min.js" => "text/javascript",
+  "prism-1.30.0-yaml.min.js" => "text/javascript",
+  "prism-1.30.0-json.min.js" => "text/javascript",
+  "prism-1.30.0.min.css" => "text/css",
+];
+
+async fn handle_vendor(Path(name): Path<String>) -> Response {
+  for (file, content_type, body) in VENDOR_FILES {
+    if *file != name {
+      continue;
+    }
+    let headers = [
+      ("Content-Type", *content_type),
+      ("Cache-Control", "public, max-age=31536000, immutable"),
+      ("X-Content-Type-Options", "nosniff"),
+    ];
+    return (StatusCode::OK, headers, *body).into_response();
+  }
+  StatusCode::NOT_FOUND.into_response()
+}
+
+fn vendor_script(name: &str) -> Markup {
+  html! {
+    script src=(relative_path(&format!("vendor/{name}"))) {}
+  }
 }
 
 async fn reload_flash_message(
@@ -151,11 +190,7 @@ async fn render_endpoint(
 }
 
 fn header_libs_fragment() -> Markup {
-  html! {
-    script
-      src="https://unpkg.com/htmx.org@2.0.1/dist/htmx.min.js"
-      referrerpolicy="no-referrer" {}
-  }
+  vendor_script("htmx-2.0.1.min.js")
 }
 
 fn favicon() -> Markup {
@@ -178,4 +213,22 @@ fn sprite(icon: &str) -> Markup {
 
 fn common_styles() -> Cow<'static, str> {
   Asset::get_content("common.css")
+}
+
+#[cfg(test)]
+mod test {
+  use axum::{extract::Path, http::StatusCode};
+
+  use super::handle_vendor;
+
+  #[tokio::test]
+  async fn vendor_serves_listed_files_only() {
+    let ok = handle_vendor(Path("htmx-2.0.1.min.js".to_string())).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(ok.headers()["content-type"], "text/javascript");
+    for name in ["../Cargo.toml", "common.js", "htmx.min.js"] {
+      let res = handle_vendor(Path(name.to_string())).await;
+      assert_eq!(res.status(), StatusCode::NOT_FOUND, "{name}");
+    }
+  }
 }

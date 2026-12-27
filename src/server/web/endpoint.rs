@@ -46,14 +46,11 @@ pub async fn render_endpoint_page(
       style { (PreEscaped(super::common_styles())) }
       style { (PreEscaped(inline_styles())) }
       link rel="stylesheet"
-        referrerpolicy="no-referrer"
-        href="https://unpkg.com/prismjs@v1.x/themes/prism.css";
-      script
-        src="https://unpkg.com/prismjs@v1.x/components/prism-core.min.js"
-        referrerpolicy="no-referrer" {}
-      script
-        src="https://unpkg.com/prismjs@v1.x/plugins/autoloader/prism-autoloader.min.js"
-        referrerpolicy="no-referrer" {}
+        href=(relative_path("vendor/prism-1.30.0.min.css"));
+      (super::vendor_script("prism-1.30.0-core.min.js"))
+      (super::vendor_script("prism-1.30.0-markup.min.js"))
+      (super::vendor_script("prism-1.30.0-yaml.min.js"))
+      (super::vendor_script("prism-1.30.0-json.min.js"))
     }
     body {
       header .header-bar {
@@ -445,6 +442,12 @@ fn inline_script() -> Cow<'static, str> {
 
 // requires the container to have a `display: flex` style
 fn external_link(url: &str) -> Markup {
+  // Feed links are untrusted, so only web schemes become a link.
+  let is_web =
+    Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+  if !is_web {
+    return html! {};
+  }
   html! {
     a style="margin-left: 0.25rem;display:inline-flex;align-self:center"
       href=(url)
@@ -480,4 +483,23 @@ fn santize_html(html: &str, base: Option<Url>) -> String {
 fn rand_id() -> String {
   use rand::RngExt as _;
   rand::rng().random::<u64>().to_string()
+}
+
+#[cfg(test)]
+mod test {
+  use super::external_link;
+
+  #[test]
+  fn external_link_keeps_web_urls_only() {
+    let web = external_link("https://example.com/post").into_string();
+    assert!(web.contains(r#"href="https://example.com/post""#));
+    for url in [
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      "data:text/html,x",
+      "/relative",
+    ] {
+      assert_eq!(external_link(url).into_string(), "", "{url}");
+    }
+  }
 }

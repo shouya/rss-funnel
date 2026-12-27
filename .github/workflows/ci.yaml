@@ -19,6 +19,9 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Fetch vendored web assets
+        run: scripts/fetch-vendor.sh
+
       - name: cargo build
         run: cargo build
 
