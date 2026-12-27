@@ -11,7 +11,6 @@ use axum::extract::{FromRequestParts, Query};
 use axum::response::IntoResponse;
 use http::request::Parts;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
 use tower::Service;
 use url::Url;
 
@@ -21,7 +20,7 @@ use crate::feed::Feed;
 use crate::filter::{FilterContext, FilterSkip};
 use crate::filter_pipeline::{FilterPipeline, FilterPipelineConfig};
 use crate::js::ResolvedJsConfig;
-use crate::otf_filter::{OnTheFlyFilter, OnTheFlyFilterQuery};
+use crate::otf_filter::{OnTheFlyFilter, OnTheFlyFilterQuery, OtfAllowlist};
 use crate::source::{Source, SourceConfig};
 
 use super::feed_service::LocalDispatcher;
@@ -45,7 +44,7 @@ impl EndpointConfig {
       config: EndpointServiceConfig {
         source: SourceConfig::Dynamic,
         filters: FilterPipelineConfig::default(),
-        on_the_fly_filters: true,
+        on_the_fly_filters: OtfAllowlist::Builtin,
         client: None,
         egress: Some(EgressPolicy::public_only()),
       },
@@ -83,7 +82,7 @@ pub struct EndpointServiceConfig {
   #[serde(default)]
   pub filters: FilterPipelineConfig,
   #[serde(default)]
-  pub on_the_fly_filters: bool,
+  pub on_the_fly_filters: OtfAllowlist,
   #[serde(default)]
   pub client: Option<ClientConfig>,
   #[serde(default)]
@@ -105,7 +104,7 @@ pub struct EndpointService {
   config: EndpointServiceConfig,
   env: EndpointEnv,
   source: Source,
-  on_the_fly_filter: Option<Arc<Mutex<OnTheFlyFilter>>>,
+  on_the_fly_filter: Option<Arc<OnTheFlyFilter>>,
   filter_pipeline: FilterPipeline,
 }
 
@@ -344,11 +343,7 @@ impl EndpointService {
     let filter_pipeline =
       FilterPipeline::from_config(config.filters, &env).await?;
 
-    let on_the_fly_filter = if config.on_the_fly_filters {
-      Some(Default::default())
-    } else {
-      None
-    };
+    let on_the_fly_filter = build_on_the_fly_filter(&cloned_config);
 
     Ok(Self {
       path,
@@ -378,9 +373,9 @@ impl EndpointService {
       (self.on_the_fly_filter, param.query)
     {
       let query = OnTheFlyFilterQuery::from_uri_query(&query);
-      let mut lock = on_the_fly_filter.lock().await;
-      feed = lock
-        .run(query, context, feed)
+      let allowlist = &self.config.on_the_fly_filters;
+      feed = on_the_fly_filter
+        .run(query, allowlist, context, feed)
         .await
         .context("error running otf filters")?;
     }
@@ -445,6 +440,7 @@ impl EndpointService {
         .await?;
     }
 
+    self.on_the_fly_filter = build_on_the_fly_filter(&config);
     self.config = config;
 
     Ok(self)
@@ -461,6 +457,14 @@ fn build_source(
     .flatten();
   let source = Source::try_from(config)?;
   Ok(source.assume_content_type(assume_content_type))
+}
+
+// Cached pipelines hold the old env, so each config gets a new cache.
+fn build_on_the_fly_filter(
+  config: &EndpointServiceConfig,
+) -> Option<Arc<OnTheFlyFilter>> {
+  let enabled = !config.on_the_fly_filters.is_disabled();
+  enabled.then(Arc::default)
 }
 
 fn build_egress_policy(

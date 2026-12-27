@@ -56,6 +56,22 @@ pub struct SourceTemplateValidation {
 pub struct MissingSourceTemplatePlaceholder(pub String);
 
 #[derive(Debug, thiserror::Error)]
+pub enum OnTheFlyRejected {
+  #[error("filter not allowed on the fly: {0}")]
+  FilterNotAllowed(&'static str),
+  #[error("too many on-the-fly filters: {0} (max {1})")]
+  TooManyFilters(usize, usize),
+  #[error("invalid on-the-fly filter: {param}")]
+  InvalidParam {
+    param: String,
+    #[source]
+    source: anyhow::Error,
+  },
+  #[error("failed to build on-the-fly filters")]
+  InvalidPipeline(#[source] anyhow::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
 #[error("source URL unspecified for dynamic source")]
 pub struct DynamicSourceUnspecified;
 
@@ -71,6 +87,7 @@ pub fn into_http(e: anyhow::Error) -> (StatusCode, String) {
       || cause
         .downcast_ref::<MissingSourceTemplatePlaceholder>()
         .is_some()
+      || cause.downcast_ref::<OnTheFlyRejected>().is_some()
     {
       return (StatusCode::BAD_REQUEST, format!("{e:?}"));
     }

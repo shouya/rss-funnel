@@ -136,7 +136,10 @@ pub(super) async fn fetch(
   let mut headers = HashMap::new();
 
   for (k, v) in resp.headers() {
-    headers.insert(k.as_str().to_string(), v.to_str().unwrap().to_string());
+    headers.insert(
+      k.as_str().to_string(),
+      String::from_utf8_lossy(v.as_bytes()).into_owned(),
+    );
   }
 
   let body = resp

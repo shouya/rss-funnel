@@ -227,7 +227,7 @@ fn render_config_header_tags(endpoint: &EndpointService) -> Markup {
   let config = endpoint.config();
 
   html! {
-    @if config.on_the_fly_filters {
+    @if !config.on_the_fly_filters.is_disabled() {
       div .tag-container {
         span .tag.otf title="On-the-fly filters enabled" { "OTF" }
       }

@@ -69,7 +69,7 @@ fn endpoint_list_entry_fragment(endpoint: &EndpointConfig) -> Markup {
 
         // badges
         span .tag-container {
-          @if endpoint.config.on_the_fly_filters {
+          @if !endpoint.config.on_the_fly_filters.is_disabled() {
             span .tag.otf  title="On-the-fly filters" { "OTF" }
           }
 

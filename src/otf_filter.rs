@@ -1,16 +1,94 @@
+use std::collections::BTreeSet;
 use std::str::FromStr;
+use std::time::Duration;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tracing::warn;
 
 use crate::{
-  error::Result,
+  error::{OnTheFlyRejected, Result},
   feed::Feed,
   filter::{FilterConfig, FilterContext},
   filter_pipeline::{FilterPipeline, FilterPipelineConfig},
   server::EndpointEnv,
+  util::TimedLruCache,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+const MAX_FILTERS: usize = 16;
+const MAX_CACHED_PIPELINES: usize = 16;
+const PIPELINE_TTL: Duration = Duration::from_secs(12 * 3600);
+
+// Filters that neither fetch nor run code.
+const BUILTIN: &[&str] = &[
+  "keep_only",
+  "discard",
+  "limit",
+  "simplify_html",
+  "convert_to",
+  "keep_element",
+];
+
+/// Filters a client may run through the query string. YAML `true` is the
+/// builtin set, `false` or `[]` disables, and a list names the filters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum OtfAllowlist {
+  #[default]
+  Disabled,
+  Builtin,
+  Only(BTreeSet<String>),
+}
+
+impl OtfAllowlist {
+  pub fn is_disabled(&self) -> bool {
+    matches!(self, Self::Disabled)
+  }
+
+  fn allows(&self, config: &FilterConfig) -> bool {
+    match self {
+      Self::Disabled => false,
+      Self::Builtin => BUILTIN.contains(&config.name()),
+      Self::Only(names) => names.contains(config.name()),
+    }
+  }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OtfAllowlistYaml {
+  Enabled(bool),
+  Only(BTreeSet<String>),
+}
+
+impl Serialize for OtfAllowlist {
+  fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+    match self {
+      Self::Disabled => s.serialize_bool(false),
+      Self::Builtin => s.serialize_bool(true),
+      Self::Only(names) => names.serialize(s),
+    }
+  }
+}
+
+impl<'de> Deserialize<'de> for OtfAllowlist {
+  fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+    let names = match OtfAllowlistYaml::deserialize(d)? {
+      OtfAllowlistYaml::Enabled(true) => return Ok(Self::Builtin),
+      OtfAllowlistYaml::Enabled(false) => return Ok(Self::Disabled),
+      OtfAllowlistYaml::Only(names) if names.is_empty() => {
+        return Ok(Self::Disabled);
+      }
+      OtfAllowlistYaml::Only(names) => names,
+    };
+    if let Some(unknown) = names.iter().find(|n| !FilterConfig::is_valid_key(n))
+    {
+      let message = format!("unknown filter in on_the_fly_filters: {unknown}");
+      return Err(serde::de::Error::custom(message));
+    }
+    Ok(Self::Only(names))
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OnTheFlyFilterQuery {
   query: Vec<String>,
 }
@@ -35,53 +113,70 @@ impl OnTheFlyFilterQuery {
   }
 }
 
-struct FilterPipelineCache {
-  query: OnTheFlyFilterQuery,
-  pipeline: FilterPipeline,
+pub struct OnTheFlyFilter {
+  pipelines: TimedLruCache<OnTheFlyFilterQuery, FilterPipeline>,
 }
 
-#[derive(Default)]
-pub struct OnTheFlyFilter {
-  cache: Option<FilterPipelineCache>,
+impl Default for OnTheFlyFilter {
+  fn default() -> Self {
+    Self {
+      pipelines: TimedLruCache::new(MAX_CACHED_PIPELINES, PIPELINE_TTL),
+    }
+  }
 }
 
 impl OnTheFlyFilter {
-  async fn update(
-    &mut self,
+  async fn pipeline(
+    &self,
     query: OnTheFlyFilterQuery,
+    allowlist: &OtfAllowlist,
     env: &EndpointEnv,
-  ) -> Result<&FilterPipeline> {
-    if self.cache.as_ref().is_some_and(|c| c.query == query) {
-      return Ok(&self.cache.as_ref().unwrap().pipeline);
+  ) -> Result<FilterPipeline> {
+    if let Some(pipeline) = self.pipelines.get_cached(&query) {
+      return Ok(pipeline);
     }
 
-    let pipeline_config = parse_pipeline_config(&query)?;
-    let pipeline = FilterPipeline::from_config(pipeline_config, env).await?;
-
-    self.cache = Some(FilterPipelineCache { query, pipeline });
-
-    Ok(&self.cache.as_ref().unwrap().pipeline)
+    let pipeline_config = parse_pipeline_config(&query, allowlist)?;
+    let pipeline = FilterPipeline::from_config(pipeline_config, env)
+      .await
+      .map_err(OnTheFlyRejected::InvalidPipeline)?;
+    self.pipelines.insert(query, pipeline.clone());
+    Ok(pipeline)
   }
 
+  // Callers pass the allowlist this cache was built under.
   pub async fn run(
-    &mut self,
+    &self,
     query: OnTheFlyFilterQuery,
+    allowlist: &OtfAllowlist,
     context: &mut FilterContext,
     feed: Feed,
   ) -> Result<Feed> {
-    let pipeline = self.update(query, context.env()).await?;
+    let pipeline = self.pipeline(query, allowlist, context.env()).await?;
     pipeline.run(context, feed).await
   }
 }
 
 fn parse_pipeline_config(
   query: &OnTheFlyFilterQuery,
+  allowlist: &OtfAllowlist,
 ) -> Result<FilterPipelineConfig> {
-  let configs = query
-    .query
-    .iter()
-    .map(|s| parse_single(s))
-    .collect::<Result<Vec<_>, _>>()?;
+  let count = query.query.len();
+  if count > MAX_FILTERS {
+    return Err(OnTheFlyRejected::TooManyFilters(count, MAX_FILTERS).into());
+  }
+
+  let mut configs = Vec::with_capacity(count);
+  for param in &query.query {
+    let config = parse_single(param).map_err(|source| {
+      let param = param.clone();
+      OnTheFlyRejected::InvalidParam { param, source }
+    })?;
+    if !allowlist.allows(&config) {
+      return Err(OnTheFlyRejected::FilterNotAllowed(config.name()).into());
+    }
+    configs.push(config);
+  }
   Ok(FilterPipelineConfig::from(configs))
 }
 
@@ -121,8 +216,98 @@ fn parse_single(param: &str) -> Result<FilterConfig> {
 
 #[cfg(test)]
 mod test {
-  use super::parse_single;
+  use super::{
+    BUILTIN, OnTheFlyFilterQuery, OtfAllowlist, parse_pipeline_config,
+    parse_single,
+  };
+  use crate::error::OnTheFlyRejected;
   use crate::filter::FilterConfig;
+
+  fn filter_count(uri_query: &str, allowlist: &OtfAllowlist) -> usize {
+    let query = OnTheFlyFilterQuery::from_uri_query(uri_query);
+    parse_pipeline_config(&query, allowlist)
+      .unwrap()
+      .iter()
+      .count()
+  }
+
+  fn rejection_by(
+    uri_query: &str,
+    allowlist: &OtfAllowlist,
+  ) -> OnTheFlyRejected {
+    let query = OnTheFlyFilterQuery::from_uri_query(uri_query);
+    let error = parse_pipeline_config(&query, allowlist).unwrap_err();
+    error.downcast().unwrap()
+  }
+
+  fn rejection(uri_query: &str) -> OnTheFlyRejected {
+    rejection_by(uri_query, &OtfAllowlist::Builtin)
+  }
+
+  fn allowlist(yaml: &str) -> OtfAllowlist {
+    serde_yaml::from_str(yaml).unwrap()
+  }
+
+  #[test]
+  fn allowlist_yaml_forms() {
+    assert_eq!(allowlist("true"), OtfAllowlist::Builtin);
+    assert_eq!(allowlist("false"), OtfAllowlist::Disabled);
+    assert_eq!(allowlist("[]"), OtfAllowlist::Disabled);
+    assert!(!allowlist("[full_text]").is_disabled());
+    assert!(serde_yaml::from_str::<OtfAllowlist>("[no_such_filter]").is_err());
+
+    for yaml in ["true", "false", "- full_text\n- limit"] {
+      let written = serde_yaml::to_string(&allowlist(yaml)).unwrap();
+      assert_eq!(written.trim(), yaml);
+    }
+  }
+
+  #[test]
+  fn listed_allowlist_replaces_builtin() {
+    let listed = allowlist("[full_text, limit]");
+    assert_eq!(filter_count("limit=1", &listed), 1);
+
+    let rejected = rejection_by("keep_only=a", &listed);
+    assert!(matches!(
+      rejected,
+      OnTheFlyRejected::FilterNotAllowed("keep_only")
+    ));
+
+    let rejected = rejection_by("limit=1", &OtfAllowlist::Disabled);
+    assert!(matches!(
+      rejected,
+      OnTheFlyRejected::FilterNotAllowed("limit")
+    ));
+  }
+
+  #[test]
+  fn builtin_names_are_filters() {
+    for name in BUILTIN {
+      assert!(FilterConfig::is_valid_key(name), "unknown filter: {name}");
+    }
+  }
+
+  #[test]
+  fn allows_only_feed_transforms() {
+    let allowed = "keep_only=a&discard=b&limit=1&simplify_html\
+      &convert_to=atom&keep_element=p";
+    assert_eq!(filter_count(allowed, &OtfAllowlist::Builtin), 6);
+
+    for denied in ["js=x", "full_text", "merge=/a.xml", "image_proxy"] {
+      let rejected = rejection(&format!("limit=1&{denied}"));
+      assert!(matches!(rejected, OnTheFlyRejected::FilterNotAllowed(_)));
+    }
+  }
+
+  #[test]
+  fn caps_filter_count() {
+    let at_cap = vec!["limit=1"; 16].join("&");
+    assert_eq!(filter_count(&at_cap, &OtfAllowlist::Builtin), 16);
+
+    let over_cap = vec!["limit=1"; 17].join("&");
+    let rejected = rejection(&over_cap);
+    assert!(matches!(rejected, OnTheFlyRejected::TooManyFilters(17, 16)));
+  }
 
   fn assert_parse(otf: &str, full: &str) {
     let otf = parse_single(otf).unwrap();

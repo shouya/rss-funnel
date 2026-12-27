@@ -135,6 +135,10 @@ pub struct ServerConfig {
   /// Watch the config file for changes and restart the server
   #[clap(long, short, env = "RSS_FUNNEL_WATCH")]
   watch: bool,
+
+  /// Serve the on-the-fly filter endpoint at /otf when no config file is given
+  #[clap(long, env = "RSS_FUNNEL_OTF")]
+  otf: bool,
 }
 
 impl ServerConfig {
@@ -153,6 +157,11 @@ impl ServerConfig {
   }
 
   pub async fn run_without_config(self) -> Result<()> {
+    if !self.otf {
+      anyhow::bail!(
+        "no config file given: pass --config, or --otf to serve the on-the-fly endpoint"
+      );
+    }
     let feed_service = FeedService::new_otf().await?;
     let rel_path = feed_service.endpoint_prefix().endpoint_path("otf");
     info!(
@@ -287,7 +296,7 @@ mod tests {
           description: None,
         }),
         filters: Default::default(),
-        on_the_fly_filters: false,
+        on_the_fly_filters: Default::default(),
         client: None,
         egress: None,
       },
@@ -299,6 +308,7 @@ mod tests {
       config: None,
       bind: Arc::from("127.0.0.1:0"),
       watch: false,
+      otf: false,
     }
   }
 
@@ -728,6 +738,79 @@ endpoints:
     let endpoint = service.get_endpoint("local.xml").await.unwrap();
     let mut feed = endpoint.run(EndpointParam::default()).await.unwrap();
     assert_eq!(feed.take_posts()[0].first_body().unwrap_or(""), "from_b");
+
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  fn otf_config_yaml(on_the_fly_filters: impl std::fmt::Display) -> String {
+    format!(
+      r"
+endpoint_prefix: /feeds
+endpoints:
+  - path: /a.xml
+    source: fixture:///youtube.xml
+    on_the_fly_filters: {on_the_fly_filters}
+"
+    )
+  }
+
+  #[tokio::test]
+  async fn otf_rejects_disallowed_filters_with_bad_request() {
+    let config: RootConfig =
+      serde_yaml::from_str(&otf_config_yaml(true)).unwrap();
+    let service = FeedService::from_config(config).await.unwrap();
+    let mut router = test_server().router(service);
+
+    let req = Request::builder()
+      .uri("/feeds/a.xml?limit=1")
+      .body(Body::empty())
+      .unwrap();
+    let (status, body) = get_response(&mut router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut feed = crate::feed::Feed::from_xml_content(&body).unwrap();
+    assert_eq!(feed.take_posts().len(), 1);
+
+    for bad in ["js=x", "limit=abc", "keep_element=%5B"] {
+      let uri = format!("/feeds/a.xml?{bad}");
+      let status = get_status(&mut router, &uri).await;
+      assert_eq!(status, StatusCode::BAD_REQUEST, "query {bad}");
+    }
+
+    let over_cap = format!("/feeds/a.xml?{}", vec!["limit=1"; 17].join("&"));
+    let over_cap = get_status(&mut router, &over_cap).await;
+    assert_eq!(over_cap, StatusCode::BAD_REQUEST);
+  }
+
+  #[tokio::test]
+  async fn reload_toggles_otf_filters() {
+    let dir = std::env::temp_dir().join(format!(
+      "rss-funnel-otf-reload-{}-{}",
+      std::process::id(),
+      rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("funnel.yaml");
+    std::fs::write(&config_path, otf_config_yaml(false)).unwrap();
+
+    let service = FeedService::new(&config_path).await.unwrap();
+    let mut router = test_server().router(service.clone());
+    let uri = "/feeds/a.xml?js=x";
+    assert_eq!(get_status(&mut router, uri).await, StatusCode::OK);
+
+    std::fs::write(&config_path, otf_config_yaml(true)).unwrap();
+    assert!(service.reload().await);
+    assert_eq!(get_status(&mut router, uri).await, StatusCode::BAD_REQUEST);
+
+    std::fs::write(&config_path, otf_config_yaml("[js]")).unwrap();
+    assert!(service.reload().await);
+    assert_eq!(
+      get_status(&mut router, "/feeds/a.xml?limit=1").await,
+      StatusCode::BAD_REQUEST
+    );
+
+    std::fs::write(&config_path, otf_config_yaml(false)).unwrap();
+    assert!(service.reload().await);
+    assert_eq!(get_status(&mut router, uri).await, StatusCode::OK);
 
     let _ = std::fs::remove_dir_all(&dir);
   }
