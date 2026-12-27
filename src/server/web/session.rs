@@ -6,7 +6,7 @@ use std::{
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use crate::cli::AuthConfig;
+use crate::{cli::AuthConfig, secret::ct_eq};
 
 pub const SESSION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -76,13 +76,9 @@ impl SessionSigner {
 impl AuthConfig {
   pub fn matches(&self, username: &str, password: &str) -> bool {
     let user_ok = ct_eq(&self.username, username);
-    let pass_ok = ct_eq(self.password.expose(), password);
+    let pass_ok = self.password.matches(password);
     user_ok & pass_ok
   }
-}
-
-fn ct_eq(a: &str, b: &str) -> bool {
-  blake3::hash(a.as_bytes()) == blake3::hash(b.as_bytes())
 }
 
 fn unix_now() -> u64 {

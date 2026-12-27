@@ -23,6 +23,7 @@ use crate::js::ResolvedJsConfig;
 use crate::otf_filter::{OnTheFlyFilter, OnTheFlyFilterQuery, OtfAllowlist};
 use crate::source::{Source, SourceConfig};
 
+use super::access::Access;
 use super::feed_service::LocalDispatcher;
 
 type Request = http::Request<Body>;
@@ -47,6 +48,7 @@ impl EndpointConfig {
         on_the_fly_filters: OtfAllowlist::Builtin,
         client: None,
         egress: Some(EgressPolicy::public_only()),
+        access: Access::Public,
       },
     }
   }
@@ -87,6 +89,8 @@ pub struct EndpointServiceConfig {
   pub client: Option<ClientConfig>,
   #[serde(default)]
   pub egress: Option<EgressPolicy>,
+  #[serde(flatten)]
+  pub access: Access,
 }
 
 // Ideally I would implement this endpoint service to include a

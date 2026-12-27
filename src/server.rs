@@ -1,3 +1,4 @@
+mod access;
 mod endpoint;
 mod feed_service;
 pub mod image_proxy;
@@ -299,6 +300,7 @@ mod tests {
         on_the_fly_filters: Default::default(),
         client: None,
         egress: None,
+        access: Default::default(),
       },
     }
   }
@@ -703,6 +705,67 @@ mod tests {
       router.call(req).await.unwrap().status(),
       StatusCode::SEE_OTHER
     );
+  }
+
+  fn guarded_config() -> RootConfig {
+    let yaml = |s: &str| EndpointConfig::parse_yaml(s).unwrap();
+    let endpoints = vec![
+      yaml("path: /private.xml\nsource: fixture:///youtube.xml\ntoken: abc\n"),
+      yaml(
+        "path: /hidden.xml\nsource: fixture:///youtube.xml\ninternal: true\n",
+      ),
+      yaml("path: /via-private.xml\nsource: /private.xml\n"),
+      yaml("path: /via-hidden.xml\nsource: /hidden.xml\n"),
+    ];
+    RootConfig {
+      endpoints,
+      ..auth_config()
+    }
+  }
+
+  #[tokio::test]
+  async fn token_endpoint_admits_token_holders_and_admin() {
+    let service = FeedService::from_config(guarded_config()).await.unwrap();
+    let mut router = test_server().router(service);
+
+    let denied = ["/feeds/private.xml", "/feeds/private.xml?token=wrong"];
+    for uri in denied {
+      let resp = router.call(Request::get(uri).body(Body::empty()).unwrap());
+      let resp = resp.await.unwrap();
+      assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{uri}");
+      let challenges: Vec<_> =
+        resp.headers().get_all("www-authenticate").iter().collect();
+      assert_eq!(challenges, ["Bearer", "Basic realm=\"rss-funnel\""]);
+    }
+
+    let ok = get_status(&mut router, "/feeds/private.xml?token=abc").await;
+    assert_eq!(ok, StatusCode::OK);
+    let bearer = Request::get("/feeds/private.xml")
+      .header("authorization", "Bearer abc")
+      .body(Body::empty())
+      .unwrap();
+    assert_eq!(get_response(&mut router, bearer).await.0, StatusCode::OK);
+
+    let resp = router.call(login_req("secret")).await.unwrap();
+    let set_cookie = resp.headers()[http::header::SET_COOKIE].to_str().unwrap();
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
+    let admin = Request::get("/feeds/private.xml")
+      .header("cookie", cookie_pair)
+      .body(Body::empty())
+      .unwrap();
+    assert_eq!(get_response(&mut router, admin).await.0, StatusCode::OK);
+  }
+
+  #[tokio::test]
+  async fn in_process_dispatch_ignores_access() {
+    let service = FeedService::from_config(guarded_config()).await.unwrap();
+    let mut router = test_server().router(service);
+
+    let hidden = get_status(&mut router, "/feeds/hidden.xml").await;
+    assert_eq!(hidden, StatusCode::NOT_FOUND);
+    for uri in ["/feeds/via-private.xml", "/feeds/via-hidden.xml"] {
+      assert_eq!(get_status(&mut router, uri).await, StatusCode::OK, "{uri}");
+    }
   }
 
   #[tokio::test]

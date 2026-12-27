@@ -45,6 +45,14 @@ impl Secret {
   pub fn expose(&self) -> &str {
     &self.value
   }
+
+  pub fn matches(&self, candidate: &str) -> bool {
+    ct_eq(&self.value, candidate)
+  }
+}
+
+pub fn ct_eq(a: &str, b: &str) -> bool {
+  blake3::hash(a.as_bytes()) == blake3::hash(b.as_bytes())
 }
 
 // Identity is the value: two sources of one value build the same client.

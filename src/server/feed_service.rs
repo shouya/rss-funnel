@@ -17,7 +17,10 @@ use crate::cli::RootConfig;
 use crate::error::{ConfigError, Result};
 use crate::js::{JsConfig, ResolvedJsConfig};
 
-use super::{EndpointConfig, EndpointPrefix, endpoint::EndpointService};
+use super::{
+  EndpointConfig, EndpointPrefix, access::Denied, endpoint::EndpointService,
+  web::Auth,
+};
 
 // can be cheaply cloned.
 #[derive(Clone)]
@@ -233,16 +236,33 @@ impl FeedService {
   pub async fn handler(
     Path(path): Path<String>,
     Extension(service): Extension<FeedService>,
+    admin: Option<Auth>,
     request: Request,
   ) -> Response {
     let path = path.trim_start_matches('/');
-    match service.get_endpoint(path).await {
-      Some(endpoint) => endpoint.handle(request).await.into_response(),
-      None => (
-        StatusCode::NOT_FOUND,
-        format!("endpoint not defined: /{path}"),
-      )
-        .into_response(),
-    }
+    let not_found = (
+      StatusCode::NOT_FOUND,
+      format!("endpoint not defined: /{path}"),
+    );
+    let Some(endpoint) = service.get_endpoint(path).await else {
+      return not_found.into_response();
+    };
+
+    let access = &endpoint.config().access;
+    let request = match access.admit(request, admin.is_some()) {
+      Ok(request) => request,
+      Err(Denied::NotFound) => return not_found.into_response(),
+      Err(Denied::Unauthorized) => {
+        let mut resp =
+          (StatusCode::UNAUTHORIZED, "token required").into_response();
+        let headers = resp.headers_mut();
+        for challenge in ["Bearer", "Basic realm=\"rss-funnel\""] {
+          let value = http::HeaderValue::from_static(challenge);
+          headers.append(http::header::WWW_AUTHENTICATE, value);
+        }
+        return resp;
+      }
+    };
+    endpoint.handle(request).await.into_response()
   }
 }
