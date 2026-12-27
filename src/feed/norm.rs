@@ -37,6 +37,23 @@ impl NormalizedPost {
     }
   }
 
+  pub fn into_json_feed_item(self) -> super::json_feed::Item {
+    super::json_feed::Item {
+      id: self.link.clone(),
+      url: Some(self.link),
+      title: Some(self.title),
+      content_html: self.body,
+      date_published: self.date.map(|d| d.to_rfc3339()),
+      authors: self
+        .author
+        .into_iter()
+        .map(super::json_feed::Author::named)
+        .collect(),
+      tags: self.categories,
+      ..Default::default()
+    }
+  }
+
   pub fn into_atom_entry(self) -> atom_syndication::Entry {
     atom_syndication::Entry {
       title: atom_syndication::Text::plain(self.title),

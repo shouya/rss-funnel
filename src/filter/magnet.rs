@@ -5,14 +5,16 @@ use tracing::warn;
 
 use crate::{
   error::Result,
-  feed::{Feed, Post},
+  feed::{Feed, Post, json_feed::Attachment},
 };
 
 use super::{FeedFilter, FeedFilterConfig, FilterContext};
 
+const TORRENT_MIME: &str = "application/x-bittorrent";
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 /// Find magnet link discovered in the body of entries and save it in
-/// the enclosure (RSS)/link (Atom). The resulting feed can be used in
+/// the enclosure (RSS), link (Atom), or attachment (JSON Feed). The resulting feed can be used in
 /// a torrent client.
 pub struct MagnetConfig {
   /// Match any `[a-fA-F0-9]{40}` as the info hash.
@@ -81,7 +83,7 @@ fn existing_magnet_link(post: &Post) -> Option<&str> {
     Post::Rss(p) => p
       .enclosure()
       .into_iter()
-      .filter(|e| e.mime_type() == "application/x-bittorrent")
+      .filter(|e| e.mime_type() == TORRENT_MIME)
       .map(rss::Enclosure::url)
       .next(),
     Post::Atom(p) => p
@@ -89,6 +91,12 @@ fn existing_magnet_link(post: &Post) -> Option<&str> {
       .iter()
       .filter(|l| l.href().starts_with("magnet:"))
       .map(atom_syndication::Link::href)
+      .next(),
+    Post::JsonFeed(p) => p
+      .attachments
+      .iter()
+      .filter(|a| a.mime_type == TORRENT_MIME || a.url.starts_with("magnet:"))
+      .map(|a| a.url.as_str())
       .next(),
   }
 }
@@ -102,7 +110,7 @@ fn set_magnet_link(post: &mut Post, link: String, override_: bool) {
     Post::Rss(p) => {
       let enclosure = Enclosure {
         url: link,
-        mime_type: "application/x-bittorrent".to_string(),
+        mime_type: TORRENT_MIME.to_string(),
         length: String::new(),
       };
       p.set_enclosure(enclosure);
@@ -110,10 +118,14 @@ fn set_magnet_link(post: &mut Post, link: String, override_: bool) {
     Post::Atom(p) => {
       let link = atom_syndication::Link {
         href: link,
-        mime_type: Some("application/x-bittorrent".to_string()),
+        mime_type: Some(TORRENT_MIME.to_string()),
         ..Default::default()
       };
       p.links.push(link);
+    }
+    Post::JsonFeed(p) => {
+      let attachment = Attachment::new(link, TORRENT_MIME.to_string());
+      p.attachments.push(attachment);
     }
   }
 }

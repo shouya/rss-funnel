@@ -266,7 +266,8 @@ fn validate_placeholders(config: &Templated) -> Result<()> {
 
 const DEFAULT_FEED_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const ACCEPTED_CONTENT_TYPES: &str = "application/xml, text/xml, \
-  application/rss+xml, application/atom+xml, text/html, */*";
+  application/rss+xml, application/atom+xml, application/feed+json, \
+  application/json, text/html, */*";
 
 impl Source {
   // Has no effect on a source that is not fetched from a URL.
@@ -380,7 +381,7 @@ fn parse_feed(
   url: &Url,
 ) -> Result<Feed> {
   let Some(content_type) = content_type else {
-    return Feed::from_xml_content(resp.body());
+    return Feed::from_unlabeled_content(resp.body());
   };
 
   match content_type.essence_str() {
@@ -391,6 +392,9 @@ fn parse_feed(
     "application/rss+xml" => Feed::from_rss_content(resp.body()),
     "application/atom+xml" => Feed::from_atom_content(resp.body()),
     "application/xml" | "text/xml" => Feed::from_xml_content(resp.body()),
+    "application/feed+json" | "application/json" => {
+      Feed::from_json_feed_content(resp.body())
+    }
     format => anyhow::bail!("unsupported feed format: {format}"),
   }
 }
@@ -471,6 +475,42 @@ source:
     let feed = fetch_endpoint(CONFIG, "").await;
     assert_eq!(feed.title(), "Test Feed");
     assert_eq!(feed.format(), FeedFormat::Atom);
+  }
+
+  #[tokio::test]
+  async fn json_feed_passthrough_keeps_unknown_fields() {
+    const CONFIG: &str = r#"
+!endpoint
+path: /feed.json
+source: fixture:///json_feed.json?content_type=application/feed+json
+"#;
+
+    let feed = fetch_endpoint(CONFIG, "").await;
+    let feed: crate::feed::JsonFeed = feed.try_into().unwrap();
+    assert!(feed.extra.contains_key("_custom"));
+    assert_eq!(
+      feed.feed_url.as_deref(),
+      Some("https://example.org/feed.json")
+    );
+    assert_eq!(feed.items.len(), 2);
+  }
+
+  fn fixture_bytes(name: &str) -> Vec<u8> {
+    let path = format!("{}/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read(path).unwrap()
+  }
+
+  #[test]
+  fn json_without_content_type_is_sniffed() {
+    let feed = Feed::from_unlabeled_content(&fixture_bytes("json_feed.json"));
+    assert_eq!(feed.unwrap().format(), FeedFormat::JsonFeed);
+  }
+
+  #[test]
+  fn plain_json_is_not_a_json_feed() {
+    let err = Feed::from_json_feed_content(&fixture_bytes("json/news.json"))
+      .unwrap_err();
+    assert!(err.to_string().contains("json_to_feed"));
   }
 
   #[test]

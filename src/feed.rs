@@ -1,5 +1,6 @@
 mod conversion;
 mod extension;
+pub mod json_feed;
 mod norm;
 
 use std::hash::Hash;
@@ -10,29 +11,35 @@ use serde::Deserialize;
 use serde::Serialize;
 use url::Url;
 
+use anyhow::Context;
+
 use crate::error::Result;
 use crate::source::FromScratch;
 use crate::util::{convert_relative_url, html_body, html_title};
 
 use extension::ExtensionExt;
 
+pub use self::json_feed::JsonFeed;
 pub use self::norm::{NormalizedFeed, NormalizedPost};
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(untagged)]
+#[serde(tag = "format", rename_all = "snake_case")]
 pub enum Feed {
   Rss(rss::Channel),
   Atom(atom_syndication::Feed),
+  JsonFeed(JsonFeed),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, Copy)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum FeedFormat {
   /// RSS 2.0
   Rss,
   /// Atom 1.0
   Atom,
+  /// JSON Feed 1.1
+  JsonFeed,
 }
 
 impl FeedFormat {
@@ -40,6 +47,7 @@ impl FeedFormat {
     match self {
       FeedFormat::Rss => "rss",
       FeedFormat::Atom => "atom",
+      FeedFormat::JsonFeed => "json_feed",
     }
   }
 }
@@ -49,6 +57,7 @@ impl Feed {
     match self {
       Feed::Rss(_) => FeedFormat::Rss,
       Feed::Atom(_) => FeedFormat::Atom,
+      Feed::JsonFeed(_) => FeedFormat::JsonFeed,
     }
   }
 
@@ -67,6 +76,14 @@ impl Feed {
       (Feed::Atom(feed), FeedFormat::Rss) => {
         let channel: rss::Channel = W(feed).into();
         Feed::Rss(channel)
+      }
+      (Feed::Atom(feed), FeedFormat::JsonFeed) => {
+        Feed::JsonFeed(W(feed).into())
+      }
+      (Feed::JsonFeed(feed), FeedFormat::Atom) => Feed::Atom(W(feed).into()),
+      // Atom is the hub between RSS and JSON Feed.
+      (feed @ (Feed::Rss(_) | Feed::JsonFeed(_)), _) => {
+        feed.into_format(FeedFormat::Atom).into_format(format)
       }
       (original_self, _) => original_self,
     }
@@ -88,6 +105,11 @@ impl Feed {
         .entries
         .iter()
         .map(|entry| Post::Atom(entry.clone()).normalize())
+        .collect(),
+      Feed::JsonFeed(feed) => feed
+        .items
+        .iter()
+        .map(|item| Post::JsonFeed(item.clone()).normalize())
         .collect(),
     };
 
@@ -116,10 +138,27 @@ impl Feed {
       .or_else(|_| Feed::from_atom_content(content))
   }
 
+  pub fn from_json_feed_content(content: &[u8]) -> Result<Self> {
+    let feed = JsonFeed::parse(content).context(
+      "not a JSON Feed. To build a feed from other JSON, use json_to_feed",
+    )?;
+    Ok(Feed::JsonFeed(feed))
+  }
+
+  pub fn from_unlabeled_content(content: &[u8]) -> Result<Self> {
+    let looks_like_json = content.trim_ascii_start().starts_with(b"{");
+    if looks_like_json {
+      Feed::from_json_feed_content(content)
+    } else {
+      Feed::from_xml_content(content)
+    }
+  }
+
   pub fn content_type(&self) -> &'static str {
     match self {
       Feed::Rss(_) => "application/rss+xml",
       Feed::Atom(_) => "application/atom+xml",
+      Feed::JsonFeed(_) => "application/feed+json",
     }
   }
 
@@ -148,6 +187,10 @@ impl Feed {
 
         feed.write_with_config(&mut buffer, conf)?;
       }
+      Feed::JsonFeed(feed) if pretty => {
+        serde_json::to_writer_pretty(&mut buffer, feed)?;
+      }
+      Feed::JsonFeed(feed) => serde_json::to_writer(&mut buffer, feed)?,
     }
 
     let s = String::from_utf8_lossy(&buffer).into_owned();
@@ -178,6 +221,10 @@ impl Feed {
         let posts = feed.entries.split_off(0);
         posts.into_iter().map(Post::Atom).collect()
       }
+      Feed::JsonFeed(feed) => {
+        let posts = feed.items.split_off(0);
+        posts.into_iter().map(Post::JsonFeed).collect()
+      }
     }
   }
 
@@ -202,6 +249,15 @@ impl Feed {
           })
           .collect();
       }
+      Feed::JsonFeed(feed) => {
+        feed.items = posts
+          .into_iter()
+          .filter_map(|post| match post {
+            Post::JsonFeed(item) => Some(item),
+            _ => None,
+          })
+          .collect();
+      }
     }
   }
 
@@ -215,11 +271,12 @@ impl Feed {
         feed.namespaces.extend(other.namespaces);
         feed.entries.extend(other.entries);
       }
-      (Feed::Rss(_), _) => {
-        anyhow::bail!("cannot merge atom into rss");
+      (Feed::JsonFeed(feed), Feed::JsonFeed(other)) => {
+        feed.items.extend(other.items);
       }
-      (Feed::Atom(_), _) => {
-        anyhow::bail!("cannot merge rss into atom");
+      (this, other) => {
+        let (this, other) = (this.format().as_str(), other.format().as_str());
+        anyhow::bail!("cannot merge {other} into {this}");
       }
     }
 
@@ -241,6 +298,9 @@ impl Feed {
           .entries
           .sort_unstable_by_key(|entry| Reverse(entry.updated));
       }
+      Feed::JsonFeed(feed) => {
+        feed.items.sort_by_key(|item| Reverse(item.date()));
+      }
     }
   }
 
@@ -253,6 +313,9 @@ impl Feed {
       Feed::Atom(feed) => {
         feed.entries.push(post_preview.into_atom_entry());
       }
+      Feed::JsonFeed(feed) => {
+        feed.items.push(post_preview.into_json_feed_item());
+      }
     }
   }
 }
@@ -264,6 +327,18 @@ impl TryFrom<Feed> for rss::Channel {
   fn try_from(feed: Feed) -> Result<Self, Self::Error> {
     match feed {
       Feed::Rss(channel) => Ok(channel),
+      _ => Err(()),
+    }
+  }
+}
+
+#[cfg(test)]
+impl TryFrom<Feed> for JsonFeed {
+  type Error = ();
+
+  fn try_from(feed: Feed) -> Result<Self, Self::Error> {
+    match feed {
+      Feed::JsonFeed(feed) => Ok(feed),
       _ => Err(()),
     }
   }
@@ -283,7 +358,7 @@ impl TryFrom<Feed> for atom_syndication::Feed {
 
 impl From<&FromScratch> for Feed {
   fn from(config: &FromScratch) -> Self {
-    use FeedFormat::{Atom, Rss};
+    use FeedFormat::{Atom, JsonFeed, Rss};
     match config.format {
       Rss => {
         let mut channel = rss::Channel {
@@ -318,6 +393,12 @@ impl From<&FromScratch> for Feed {
 
         Feed::Atom(feed)
       }
+      JsonFeed => {
+        let mut feed = self::JsonFeed::new(config.title.clone());
+        feed.home_page_url.clone_from(&config.link);
+        feed.description.clone_from(&config.description);
+        Feed::JsonFeed(feed)
+      }
     }
   }
 }
@@ -328,6 +409,7 @@ impl Feed {
     match self {
       Feed::Rss(channel) => &channel.title,
       Feed::Atom(feed) => feed.title.as_str(),
+      Feed::JsonFeed(feed) => &feed.title,
     }
   }
 
@@ -339,6 +421,7 @@ impl Feed {
         .first()
         .map(|link| link.href.as_str())
         .unwrap_or_default(),
+      Feed::JsonFeed(feed) => feed.home_page_url.as_deref().unwrap_or_default(),
     }
   }
 
@@ -346,15 +429,17 @@ impl Feed {
     match self {
       Feed::Rss(channel) => Some(channel.description.as_str()),
       Feed::Atom(feed) => feed.subtitle.as_ref().map(|s| s.value.as_str()),
+      Feed::JsonFeed(feed) => feed.description.as_deref(),
     }
   }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug)]
 #[serde(untagged)]
 pub enum Post {
   Rss(rss::Item),
   Atom(atom_syndication::Entry),
+  JsonFeed(json_feed::Item),
 }
 
 enum PostField {
@@ -365,6 +450,18 @@ enum PostField {
 }
 
 impl Post {
+  pub fn from_json(
+    format: FeedFormat,
+    value: serde_json::Value,
+  ) -> Result<Self> {
+    let post = match format {
+      FeedFormat::Rss => Post::Rss(serde_json::from_value(value)?),
+      FeedFormat::Atom => Post::Atom(serde_json::from_value(value)?),
+      FeedFormat::JsonFeed => Post::JsonFeed(serde_json::from_value(value)?),
+    };
+    Ok(post)
+  }
+
   pub fn normalize(&self) -> NormalizedPost {
     let title = self.title().map(String::from).unwrap_or_default();
     let author = self.author().map(String::from);
@@ -394,6 +491,9 @@ impl Post {
       Post::Atom(item) => {
         item.updated = date;
       }
+      Post::JsonFeed(item) => {
+        item.date_published = Some(date.to_rfc3339());
+      }
     }
   }
 
@@ -405,6 +505,7 @@ impl Post {
         .as_ref()
         .and_then(|s| DateTime::parse_from_rfc2822(s).ok()),
       Post::Atom(item) => Some(item.updated),
+      Post::JsonFeed(item) => item.date(),
     }
   }
 
@@ -420,6 +521,7 @@ impl Post {
         .iter()
         .map(|x| x.term.as_ref())
         .collect::<Vec<_>>(),
+      Post::JsonFeed(item) => item.tags.iter().map(String::as_str).collect(),
     }
   }
 
@@ -459,6 +561,10 @@ impl Post {
           .filter_map(|tag| tag.value.as_mut())
           .for_each(|v| bodies.push(v));
       }
+      // content_text and summary are plain text, so HTML filters skip them.
+      Post::JsonFeed(item) => {
+        item.content_html.as_mut().map(|v| bodies.push(v));
+      }
     }
     bodies
   }
@@ -497,6 +603,9 @@ impl Post {
           .filter_map(|tag| tag.value.as_deref())
           .for_each(|v| bodies.push(v));
       }
+      Post::JsonFeed(item) => {
+        item.content_html.as_deref().map(|v| bodies.push(v));
+      }
     }
     bodies
   }
@@ -525,6 +634,10 @@ impl Post {
         item.summary = Some(atom_syndication::Text::html(String::new()));
         &mut item.summary.as_mut().unwrap().value
       }
+      Post::JsonFeed(item) => {
+        let html = item.content_text.as_deref().map(json_feed::text_to_html);
+        item.content_html.insert(html.unwrap_or_default())
+      }
     }
   }
 
@@ -550,12 +663,29 @@ impl Post {
         let rss_item: rss::Item = W(item).into();
         Post::Rss(rss_item)
       }
+      (Post::Atom(item), FeedFormat::JsonFeed) => {
+        Post::JsonFeed(W(item).into())
+      }
+      (Post::JsonFeed(item), FeedFormat::Atom) => Post::Atom(W(item).into()),
+      (post @ (Post::Rss(_) | Post::JsonFeed(_)), _)
+        if post.format() != format =>
+      {
+        post.into_format(FeedFormat::Atom).into_format(format)
+      }
       (original_self, _) => original_self,
     }
   }
 }
 
 impl Post {
+  pub fn format(&self) -> FeedFormat {
+    match self {
+      Post::Rss(_) => FeedFormat::Rss,
+      Post::Atom(_) => FeedFormat::Atom,
+      Post::JsonFeed(_) => FeedFormat::JsonFeed,
+    }
+  }
+
   fn get_field(&self, field: PostField) -> Option<&str> {
     match (self, field) {
       (Post::Rss(item), PostField::Title) => item.title.as_deref(),
@@ -572,6 +702,12 @@ impl Post {
         item.authors.first().map(|v| v.name.as_str())
       }
       (Post::Atom(item), PostField::Guid) => Some(&item.id),
+      (Post::JsonFeed(item), PostField::Title) => item.title.as_deref(),
+      (Post::JsonFeed(item), PostField::Link) => item.url.as_deref(),
+      (Post::JsonFeed(item), PostField::Author) => {
+        item.authors.first().and_then(|a| a.name.as_deref())
+      }
+      (Post::JsonFeed(item), PostField::Guid) => Some(&item.id),
     }
   }
 
@@ -606,6 +742,9 @@ impl Post {
         }
       },
       (Post::Atom(item), PostField::Guid) => item.id = value.into(),
+      (post @ Post::JsonFeed(_), field) => {
+        *post.get_field_mut_or_insert(field) = value.into();
+      }
     }
   }
 
@@ -625,6 +764,12 @@ impl Post {
         item.authors.get_mut(0).map(|v| &mut v.name)
       }
       (Post::Atom(item), PostField::Guid) => Some(&mut item.id),
+      (Post::JsonFeed(item), PostField::Title) => item.title.as_mut(),
+      (Post::JsonFeed(item), PostField::Link) => item.url.as_mut(),
+      (Post::JsonFeed(item), PostField::Author) => {
+        item.authors.get_mut(0).and_then(|a| a.name.as_mut())
+      }
+      (Post::JsonFeed(item), PostField::Guid) => Some(&mut item.id),
     }
   }
 
@@ -670,6 +815,18 @@ impl Post {
         .name
       }
       (Post::Atom(item), PostField::Guid) => &mut item.id,
+      (Post::JsonFeed(item), PostField::Title) => {
+        item.title.get_or_insert_with(String::new)
+      }
+      (Post::JsonFeed(item), PostField::Link) => {
+        item.url.get_or_insert_with(String::new)
+      }
+      (Post::JsonFeed(item), PostField::Author) => {
+        vec_first_or_insert(&mut item.authors, json_feed::Author::default())
+          .name
+          .get_or_insert_with(String::new)
+      }
+      (Post::JsonFeed(item), PostField::Guid) => &mut item.id,
     }
   }
 }

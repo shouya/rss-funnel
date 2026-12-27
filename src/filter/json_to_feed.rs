@@ -160,7 +160,8 @@ impl FeedFilter for JsonToFeedFilter {
       let fields = self.item_map.select(item)?;
       let post = match &feed {
         Feed::Rss(_) => fields.build_rss_post()?,
-        Feed::Atom(_) => fields.build_atom_post()?,
+        Feed::Atom(_) => fields.build_post_as(FeedFormat::Atom)?,
+        Feed::JsonFeed(_) => fields.build_post_as(FeedFormat::JsonFeed)?,
       };
 
       posts.push(post);
@@ -396,10 +397,8 @@ impl FieldValues<'_> {
     Ok(Post::Rss(item))
   }
 
-  fn build_atom_post(&self) -> Result<Post> {
-    self
-      .build_rss_post()
-      .map(|post| post.into_format(FeedFormat::Atom))
+  fn build_post_as(&self, format: FeedFormat) -> Result<Post> {
+    self.build_rss_post().map(|post| post.into_format(format))
   }
 }
 
@@ -448,6 +447,7 @@ impl FeedMetaValues<'_> {
     match feed {
       Feed::Rss(channel) => channel.title = title,
       Feed::Atom(atom) => atom.title = atom_syndication::Text::plain(title),
+      Feed::JsonFeed(json) => json.title = title,
     }
 
     let link = get_field!(required; self.link);
@@ -463,6 +463,7 @@ impl FeedMetaValues<'_> {
           });
         }
       }
+      Feed::JsonFeed(json) => json.home_page_url = Some(link),
     }
 
     if let Some(description) = get_field!(optional; self.description) {
@@ -473,6 +474,7 @@ impl FeedMetaValues<'_> {
         Feed::Atom(atom) => {
           atom.subtitle = Some(atom_syndication::Text::plain(description));
         }
+        Feed::JsonFeed(json) => json.description = Some(description),
       }
     }
 
@@ -581,5 +583,38 @@ filters:
       first.enclosure.as_ref().map(|e| e.mime_type()),
       Some("audio/mpeg")
     );
+  }
+
+  #[tokio::test]
+  async fn maps_fixture_into_json_feed() {
+    let config = r#"
+!endpoint
+path: /feed.json
+source:
+  format: json_feed
+  title: "placeholder"
+filters:
+  - json_to_feed:
+      url: "fixture:///json/news.json?content_type=application/json"
+      items: "$.items[*]"
+      feed:
+        title: "$.meta.title"
+        link: "$.meta.home"
+      map:
+        title: "$.title"
+        link: "$.url"
+        content_html: "$.html"
+        enclosure_url: "$.enclosure.url"
+        enclosure_type: "$.enclosure.type"
+"#;
+
+    let feed = fetch_endpoint(config, "").await;
+    let feed: crate::feed::JsonFeed = feed.try_into().unwrap();
+
+    assert_eq!(feed.title, "Example News");
+    assert_eq!(feed.home_page_url.as_deref(), Some("https://example.com"));
+    let item = &feed.items[0];
+    assert_eq!(item.url.as_deref(), Some("https://example.com/hello"));
+    assert_eq!(item.attachments[0].mime_type, "audio/mpeg");
   }
 }

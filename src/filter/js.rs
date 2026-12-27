@@ -146,7 +146,7 @@ impl JsFilter {
       return Ok(());
     }
 
-    let mut posts: Vec<Either<AsJson<Post>, Null>> = Vec::new();
+    let mut posts: Vec<Either<AsJson<serde_json::Value>, Null>> = Vec::new();
 
     let args = (AsJson(&*feed),);
 
@@ -162,15 +162,17 @@ impl JsFilter {
       }
     }
 
-    let posts = posts
-      .into_iter()
-      .filter_map(|post| match post {
-        Left(AsJson(post)) => Some(post),
-        Right(_) => None,
-      })
-      .collect();
+    // A post has the format of its feed, so JS posts carry no format tag.
+    let format = feed.format();
+    let mut decoded = Vec::with_capacity(posts.len());
+    for post in posts {
+      let Left(AsJson(value)) = post else {
+        continue;
+      };
+      decoded.push(Post::from_json(format, value)?);
+    }
 
-    feed.set_posts(posts);
+    feed.set_posts(decoded);
     Ok(())
   }
 }
@@ -207,7 +209,7 @@ mod tests {
             }
 
             function modify_post(feed, post) {
-              post.title += " (modified)";
+              post.title.value += " (modified)";
               return post;
             }
     "#;
@@ -216,6 +218,7 @@ mod tests {
     assert_eq!(feed.title(), "Modified Feed");
 
     let posts = feed.take_posts();
+    assert!(!posts.is_empty());
     for post in posts {
       assert!(post.title().unwrap().ends_with(" (modified)"));
     }
@@ -228,11 +231,12 @@ mod tests {
       path: /feed.xml
       source: fixture:///youtube.xml
       filters:
-        - modify_post: post.title += " (modified)";
+        - modify_post: post.title.value += " (modified)";
     "#;
 
     let mut feed = fetch_endpoint(config, "").await;
     let posts = feed.take_posts();
+    assert!(!posts.is_empty());
     for post in posts {
       assert!(post.title().unwrap().ends_with(" (modified)"));
     }
@@ -264,10 +268,49 @@ mod tests {
 
     let mut feed = fetch_endpoint(config, "").await;
     let posts = feed.take_posts();
+    assert!(!posts.is_empty());
     for post in posts {
       let author = post.author().unwrap();
       assert!(author.ends_with(" (modified)"));
       assert!(author.starts_with("atareao"));
     }
+  }
+
+  #[tokio::test]
+  async fn test_json_feed_in_js() {
+    let config = r#"
+      !endpoint
+      path: /feed.json
+      source: fixture:///json_feed.json?content_type=application/feed+json
+      filters:
+        - modify_feed: feed.title = feed.format + " " + feed.version;
+        - modify_post: post.title += " (modified)";
+    "#;
+
+    let mut feed = fetch_endpoint(config, "").await;
+    assert_eq!(feed.title(), "json_feed https://jsonfeed.org/version/1.1");
+
+    let posts = feed.take_posts();
+    assert_eq!(posts.len(), 2);
+    for post in posts {
+      assert!(post.title().unwrap().ends_with(" (modified)"));
+    }
+  }
+
+  #[tokio::test]
+  #[should_panic(expected = "status.is_success()")]
+  async fn test_js_feed_without_format_tag_fails() {
+    let config = r#"
+      !endpoint
+      path: /feed.json
+      source: fixture:///json_feed.json?content_type=application/feed+json
+      filters:
+        - js: |
+            function modify_feed(feed) {
+              return { title: "untagged", version: "x", items: [] };
+            }
+    "#;
+
+    fetch_endpoint(config, "").await;
   }
 }

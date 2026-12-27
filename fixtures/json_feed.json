@@ -1,0 +1,34 @@
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "Example JSON Feed",
+  "home_page_url": "https://example.org/",
+  "feed_url": "https://example.org/feed.json",
+  "description": "A JSON Feed fixture",
+  "_custom": { "about": "kept on passthrough" },
+  "items": [
+    {
+      "id": "https://example.org/2",
+      "url": "https://example.org/2",
+      "title": "Episode 2",
+      "content_html": "<p>Second <b>episode</b></p>",
+      "summary": "The second episode",
+      "date_published": "2024-08-07T10:00:00Z",
+      "authors": [{ "name": "Alice", "url": "https://example.org/alice" }],
+      "tags": ["podcast"],
+      "attachments": [
+        {
+          "url": "https://cdn.example.org/2.mp3",
+          "mime_type": "audio/mpeg",
+          "size_in_bytes": 1234
+        }
+      ]
+    },
+    {
+      "id": "https://example.org/1",
+      "url": "https://example.org/1",
+      "title": "Plain note",
+      "content_text": "Only plain text",
+      "date_published": "2024-08-06T10:00:00Z"
+    }
+  ]
+}

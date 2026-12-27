@@ -31,11 +31,12 @@ where
   assert_eq!(actual_serialized, expected_serialized);
 }
 
-const VALID_CONTENT_TYPES: [&str; 4] = [
+const VALID_CONTENT_TYPES: [&str; 5] = [
   "application/xml",
   "text/xml",
   "application/rss+xml",
   "application/atom+xml",
+  "application/feed+json",
 ];
 
 pub async fn fetch_endpoint(config: &str, query: &str) -> Feed {
@@ -86,5 +87,5 @@ pub async fn fetch_endpoint(config: &str, query: &str) -> Feed {
     .await
     .expect("failed to read body");
 
-  Feed::from_xml_content(&body).expect("failed to parse feed")
+  Feed::from_unlabeled_content(&body).expect("failed to parse feed")
 }
