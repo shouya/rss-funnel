@@ -510,7 +510,7 @@ source: fixture:///json_feed.json?content_type=application/feed+json
   fn plain_json_is_not_a_json_feed() {
     let err = Feed::from_json_feed_content(&fixture_bytes("json/news.json"))
       .unwrap_err();
-    assert!(err.to_string().contains("json_to_feed"));
+    assert!(err.to_string().contains("map_json"));
   }
 
   #[test]

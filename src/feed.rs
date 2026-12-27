@@ -140,7 +140,7 @@ impl Feed {
 
   pub fn from_json_feed_content(content: &[u8]) -> Result<Self> {
     let feed = JsonFeed::parse(content).context(
-      "not a JSON Feed. To build a feed from other JSON, use json_to_feed",
+      "not a JSON Feed. To build a feed from other JSON, use map_json",
     )?;
     Ok(Feed::JsonFeed(feed))
   }

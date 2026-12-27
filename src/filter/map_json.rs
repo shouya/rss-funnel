@@ -18,7 +18,7 @@ use crate::util;
 const DEFAULT_CACHE_TTL_SECS: u64 = 5 * 60;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct JsonToFeedConfig {
+pub struct MapJsonConfig {
   /// Optional explicit URL to fetch JSON from. Falls back to the endpoint source URL.
   #[serde(default)]
   pub url: Option<String>,
@@ -82,7 +82,7 @@ type ConfigFeedMetaMap = FeedMetaMap<String>;
 type ParsedFeedMetaMap = FeedMetaMap<ParsedField>;
 type FeedMetaValues<'a> = FeedMetaMap<FieldValue<'a>>;
 
-pub struct JsonToFeedFilter {
+pub struct MapJsonFilter {
   source: Location,
   items_path: CompiledJsonPath,
   item_map: ParsedFieldMap,
@@ -91,8 +91,8 @@ pub struct JsonToFeedFilter {
 }
 
 #[async_trait::async_trait]
-impl FeedFilterConfig for JsonToFeedConfig {
-  type Filter = JsonToFeedFilter;
+impl FeedFilterConfig for MapJsonConfig {
+  type Filter = MapJsonFilter;
 
   fn auto_grants(&self) -> Vec<AutoGrant> {
     let Some(url) = self.url.as_deref().and_then(|raw| Url::parse(raw).ok())
@@ -103,7 +103,7 @@ impl FeedFilterConfig for JsonToFeedConfig {
   }
 
   async fn build(self, _env: &super::EndpointEnv) -> Result<Self::Filter> {
-    let JsonToFeedConfig {
+    let MapJsonConfig {
       url,
       items,
       map,
@@ -124,7 +124,7 @@ impl FeedFilterConfig for JsonToFeedConfig {
     let item_map = map.parse()?;
     let feed_meta_map = feed.parse()?;
 
-    Ok(JsonToFeedFilter {
+    Ok(MapJsonFilter {
       source,
       items_path,
       item_map,
@@ -134,8 +134,26 @@ impl FeedFilterConfig for JsonToFeedConfig {
   }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[serde(transparent)]
+pub struct DeprecatedJsonToFeedConfig(MapJsonConfig);
+
 #[async_trait::async_trait]
-impl FeedFilter for JsonToFeedFilter {
+impl FeedFilterConfig for DeprecatedJsonToFeedConfig {
+  type Filter = MapJsonFilter;
+
+  fn auto_grants(&self) -> Vec<AutoGrant> {
+    self.0.auto_grants()
+  }
+
+  async fn build(self, env: &super::EndpointEnv) -> Result<Self::Filter> {
+    tracing::warn!("filter json_to_feed is deprecated, use map_json");
+    self.0.build(env).await
+  }
+}
+
+#[async_trait::async_trait]
+impl FeedFilter for MapJsonFilter {
   async fn run(&self, ctx: &mut FilterContext, mut feed: Feed) -> Result<Feed> {
     let url = self.source.resolve(ctx)?;
     let client = match &self.client {
@@ -537,7 +555,7 @@ source:
   link: "https://example.com"
   description: "placeholder"
 filters:
-  - json_to_feed:
+  - map_json:
       url: "fixture:///json/news.json?content_type=application/json"
       items: "$.items[*]"
       feed:
@@ -594,7 +612,7 @@ source:
   format: json_feed
   title: "placeholder"
 filters:
-  - json_to_feed:
+  - map_json:
       url: "fixture:///json/news.json?content_type=application/json"
       items: "$.items[*]"
       feed:
@@ -616,5 +634,29 @@ filters:
     let item = &feed.items[0];
     assert_eq!(item.url.as_deref(), Some("https://example.com/hello"));
     assert_eq!(item.attachments[0].mime_type, "audio/mpeg");
+  }
+
+  #[tokio::test]
+  async fn deprecated_json_to_feed_name_still_works() {
+    let config = r#"
+!endpoint
+path: /feed.json
+source:
+  format: json_feed
+  title: "placeholder"
+filters:
+  - json_to_feed:
+      url: "fixture:///json/news.json?content_type=application/json"
+      items: "$.items[*]"
+      feed:
+        title: "$.meta.title"
+        link: "$.meta.home"
+      map:
+        title: "$.title"
+        link: "$.url"
+"#;
+
+    let feed = fetch_endpoint(config, "").await;
+    assert_eq!(feed.title(), "Example News");
   }
 }
