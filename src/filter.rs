@@ -163,7 +163,7 @@ impl BoxedFilter {
 
 macro_rules! define_filters {
   ($($variant:ident => $config:ty, $desc:literal);* ;) => {
-    paste::paste! {
+    pastey::paste! {
       #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
       #[serde(rename_all = "snake_case")]
       #[allow(clippy::large_enum_variant)]
@@ -196,29 +196,13 @@ macro_rules! define_filters {
           config: FilterConfig
         }
 
-        let dummy: Dummy = serde_yaml::from_str(input)?;
+        let dummy: Dummy = serde_saphyr::from_str(input)?;
         Ok(dummy.config)
       }
 
-      pub fn parse_yaml_value(key: &str, value: serde_yaml::Value) -> Result<Self> {
-        #[derive(Deserialize)]
-        struct Dummy {
-          #[serde(flatten)]
-          config: FilterConfig
-        }
-
-        use serde_yaml::{Value, Mapping, value::{Tag, TaggedValue}};
-        let tag = Tag::new(key);
-        let key = Value::String(key.to_string());
-        let mut mapping = Mapping::new();
-        mapping.insert(key, value);
-        let yaml_value = Value::Tagged(Box::new(TaggedValue {
-          tag,
-          value: Value::Mapping(mapping),
-        }));
-
-        let dummy: Dummy = serde_yaml::from_value(yaml_value)?;
-        Ok(dummy.config)
+      pub fn parse_json_value(key: &str, value: serde_json::Value) -> Result<Self> {
+        let entry = serde_json::Map::from_iter([(key.to_string(), value)]);
+        Ok(serde_json::from_value(serde_json::Value::Object(entry))?)
       }
 
       pub async fn build(self, env: &EndpointEnv) -> Result<BoxedFilter> {
@@ -237,18 +221,18 @@ macro_rules! define_filters {
       }
 
       pub fn to_yaml(&self) -> Result<String> {
-        Ok(serde_yaml::to_string(self)?)
+        Ok(serde_saphyr::to_string(self)?)
       }
 
       pub fn name(&self) -> &'static str {
         match self {
-          $(FilterConfig::$variant(_) => paste::paste! {stringify!([<$variant:snake>])},)*
+          $(FilterConfig::$variant(_) => pastey::paste! {stringify!([<$variant:snake>])},)*
         }
       }
 
       pub fn is_valid_key(name: &str) -> bool {
         match name {
-          $(paste::paste! {stringify!([<$variant:snake>])} => true,)*
+          $(pastey::paste! {stringify!([<$variant:snake>])} => true,)*
           _ => false,
         }
       }

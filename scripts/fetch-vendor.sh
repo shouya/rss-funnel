@@ -29,8 +29,8 @@ fetch() {
 }
 
 u=https://unpkg.com
-fetch htmx-2.0.1.min.js 6d4aaa4b0d3e8b4c91f8d97b92a361a19b1bd4544dea3f668fdc3e62a63995df \
-  $u/htmx.org@2.0.1/dist/htmx.min.js
+fetch htmx-2.0.11.min.js d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717 \
+  $u/htmx.org@2.0.11/dist/htmx.min.js
 fetch prism-1.30.0-core.min.js 6caad316dd991f24f8004e0b9c19c055cb5829ff65e973fbee406f96d81b8e7e \
   $u/prismjs@1.30.0/components/prism-core.min.js
 fetch prism-1.30.0-markup.min.js 879fc9d256c352d980e053857fa707330853b8bfb67ce284ea661a24dec5756e \

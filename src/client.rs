@@ -178,7 +178,7 @@ impl ClientConfig {
   }
 
   pub fn to_yaml(&self) -> Result<String> {
-    Ok(serde_yaml::to_string(self)?)
+    Ok(serde_saphyr::to_string(self)?)
   }
 }
 

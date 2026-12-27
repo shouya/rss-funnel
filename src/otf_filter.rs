@@ -181,11 +181,11 @@ fn parse_pipeline_config(
 }
 
 fn parse_single(param: &str) -> Result<FilterConfig> {
-  use serde_yaml::{Mapping, Number, Value};
+  use serde_json::{Map, Number, Value};
   if !param.contains('=') || param.ends_with('=') {
     let param = param.strip_suffix('=').unwrap_or(param);
-    let value = Mapping::new().into();
-    return FilterConfig::parse_yaml_value(param, value);
+    let value = Value::Object(Map::new());
+    return FilterConfig::parse_json_value(param, value);
   }
 
   let Some((name, value)) = param.split_once('=') else {
@@ -204,14 +204,14 @@ fn parse_single(param: &str) -> Result<FilterConfig> {
   // try parse value as number if possible
   if let Ok(num) = Number::from_str(&value) {
     let value = Value::Number(num);
-    if let Ok(config) = FilterConfig::parse_yaml_value(name, value) {
+    if let Ok(config) = FilterConfig::parse_json_value(name, value) {
       return Ok(config);
     }
   }
 
   // try parse value as string
   let value = Value::String(value.to_string());
-  FilterConfig::parse_yaml_value(name, value)
+  FilterConfig::parse_json_value(name, value)
 }
 
 #[cfg(test)]
@@ -245,7 +245,7 @@ mod test {
   }
 
   fn allowlist(yaml: &str) -> OtfAllowlist {
-    serde_yaml::from_str(yaml).unwrap()
+    serde_saphyr::from_str(yaml).unwrap()
   }
 
   #[test]
@@ -254,10 +254,12 @@ mod test {
     assert_eq!(allowlist("false"), OtfAllowlist::Disabled);
     assert_eq!(allowlist("[]"), OtfAllowlist::Disabled);
     assert!(!allowlist("[full_text]").is_disabled());
-    assert!(serde_yaml::from_str::<OtfAllowlist>("[no_such_filter]").is_err());
+    assert!(
+      serde_saphyr::from_str::<OtfAllowlist>("[no_such_filter]").is_err()
+    );
 
     for yaml in ["true", "false", "- full_text\n- limit"] {
-      let written = serde_yaml::to_string(&allowlist(yaml)).unwrap();
+      let written = serde_saphyr::to_string(&allowlist(yaml)).unwrap();
       assert_eq!(written.trim(), yaml);
     }
   }

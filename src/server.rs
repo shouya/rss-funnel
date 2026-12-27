@@ -352,14 +352,15 @@ mod tests {
       "/feeds/tech/hn.xml"
     );
     let cfg: RootConfig =
-      serde_yaml::from_str("endpoint_prefix: /rss/\nendpoints: []\n").unwrap();
+      serde_saphyr::from_str("endpoint_prefix: /rss/\nendpoints: []\n")
+        .unwrap();
     assert_eq!(cfg.endpoint_prefix.stem(), "rss");
     assert!(!cfg.endpoint_prefix.is_unset());
     let unset_cfg: RootConfig =
-      serde_yaml::from_str("endpoints: []\n").unwrap();
+      serde_saphyr::from_str("endpoints: []\n").unwrap();
     assert!(unset_cfg.endpoint_prefix.is_unset());
     assert!(
-      serde_yaml::from_str::<RootConfig>(
+      serde_saphyr::from_str::<RootConfig>(
         "endpoint_prefix: /login\nendpoints: []\n"
       )
       .is_err()
@@ -887,7 +888,7 @@ endpoints:
   #[tokio::test]
   async fn otf_rejects_disallowed_filters_with_bad_request() {
     let config: RootConfig =
-      serde_yaml::from_str(&otf_config_yaml(true)).unwrap();
+      serde_saphyr::from_str(&otf_config_yaml(true)).unwrap();
     let service = FeedService::from_config(config).await.unwrap();
     let mut router = test_server().router(service);
 

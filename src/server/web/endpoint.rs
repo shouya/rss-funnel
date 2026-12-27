@@ -1,7 +1,7 @@
-use std::{borrow::Cow, collections::HashMap};
+use std::collections::HashMap;
 
 use either::Either;
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 use url::Url;
 
 use crate::{
@@ -22,7 +22,7 @@ pub async fn render_endpoint_page(
   debug: &DebugOptions,
   // (style, message)
   reload_message: Option<(&str, String)>,
-) -> Markup {
+) -> Html {
   let feed_path = endpoint_prefix.endpoint_path(&path);
   let endpoint_page_path = relative_path(&format!("endpoint/{path}"));
   // render source control
@@ -42,9 +42,9 @@ pub async fn render_endpoint_page(
       meta charset="utf-8";
       (super::favicon());
       (super::header_libs_fragment());
-      script { (PreEscaped(inline_script())) }
-      style { (PreEscaped(super::common_styles())) }
-      style { (PreEscaped(inline_styles())) }
+      script { (inline_script()) }
+      style { (super::common_styles()) }
+      style { (inline_styles()) }
       link rel="stylesheet"
         href=(relative_path("vendor/prism-1.30.0.min.css"));
       (super::vendor_script("prism-1.30.0-core.min.js"))
@@ -113,7 +113,7 @@ fn source_control_fragment(
   path: &str,
   source: &Source,
   args: &EndpointArgs,
-) -> Markup {
+) -> Html {
   match source {
     Source::Remote(remote) => location_fragment(path, remote.location(), args),
     Source::Relative(url) => html! {div title="Source" .source { (url) }},
@@ -125,7 +125,7 @@ fn location_fragment(
   path: &str,
   location: &Location,
   args: &EndpointArgs,
-) -> Markup {
+) -> Html {
   match location {
     Location::Dynamic => html! {
       @let endpoint_path = relative_path(&format!("endpoint/{path}"));
@@ -154,7 +154,7 @@ fn location_fragment(
   }
 }
 
-fn from_scratch_fragment(scratch: &FromScratch) -> Markup {
+fn from_scratch_fragment(scratch: &FromScratch) -> Html {
   html! {
     table {
       tbody {
@@ -187,7 +187,7 @@ fn source_template_fragment(
   templated: &crate::source::Templated,
   path: &str,
   queries: &HashMap<String, String>,
-) -> Markup {
+) -> Html {
   html! {
     @for fragment in templated.fragments() {
       @match fragment {
@@ -222,7 +222,7 @@ fn source_template_fragment(
   }
 }
 
-fn render_config_header_tags(endpoint: &EndpointService) -> Markup {
+fn render_config_header_tags(endpoint: &EndpointService) -> Html {
   let config = endpoint.config();
 
   html! {
@@ -238,7 +238,7 @@ fn render_config_fragment(
   path: &str,
   debug: &DebugOptions,
   endpoint: &EndpointService,
-) -> Markup {
+) -> Html {
   let config = endpoint.config();
   let filter_enabled = |i| u8::from(debug.filter_skip().allows_filter(i));
 
@@ -313,7 +313,7 @@ async fn fetch_and_render_feed(
   endpoint: EndpointService,
   args: EndpointArgs,
   debug: &DebugOptions,
-) -> Markup {
+) -> Html {
   let mut context = endpoint.filter_context(&args);
   context.enable_logging();
 
@@ -330,7 +330,7 @@ async fn fetch_and_render_feed(
   }
 }
 
-fn render_post(normalized_post: NormalizedPost, post: Post) -> Markup {
+fn render_post(normalized_post: NormalizedPost, post: Post) -> Html {
   let link_url = Url::parse(&normalized_post.link).ok();
   let json =
     serde_json::to_string_pretty(&post).unwrap_or_else(|e| e.to_string());
@@ -360,10 +360,10 @@ fn render_post(normalized_post: NormalizedPost, post: Post) -> Markup {
           @let content = santize_html(body, link_url);
           div id=(id) .entry-content.rendered {
             template {
-              style { (PreEscaped("*{max-width: 100%;}")) }
-              (PreEscaped(content))
+              style { (Html::from_already_escaped_const("*{max-width: 100%;}")) }
+              (Html::from_already_escaped(content))
             }
-            script { (PreEscaped(format!("fillEntryContent('{id}')"))) }
+            script { (Html::from_already_escaped(format!("fillEntryContent('{id}')"))) }
           }
           div .entry-content.raw {
             pre { code .language-html { (body) } }
@@ -388,7 +388,7 @@ fn render_post(normalized_post: NormalizedPost, post: Post) -> Markup {
         }
         @if let Some(author) = &normalized_post.author {
           span .author {
-            (PreEscaped("By&nbsp;"));
+            (Html::from_already_escaped_const("By&nbsp;"));
             address .inline rel="author" { (author) }
           }
         }
@@ -397,7 +397,7 @@ fn render_post(normalized_post: NormalizedPost, post: Post) -> Markup {
   }
 }
 
-fn render_feed(mut feed: Feed, logs: Option<&[String]>) -> Markup {
+fn render_feed(mut feed: Feed, logs: Option<&[String]>) -> Html {
   let normalized_feed = feed.normalize();
   let posts = feed.take_posts();
 
@@ -432,16 +432,16 @@ fn render_feed(mut feed: Feed, logs: Option<&[String]>) -> Markup {
   }
 }
 
-fn inline_styles() -> Cow<'static, str> {
-  super::Asset::get_content("endpoint.css")
+fn inline_styles() -> Html {
+  super::Asset::get_html("endpoint.css")
 }
 
-fn inline_script() -> Cow<'static, str> {
-  super::Asset::get_content("endpoint.js")
+fn inline_script() -> Html {
+  super::Asset::get_html("endpoint.js")
 }
 
 // requires the container to have a `display: flex` style
-fn external_link(url: &str) -> Markup {
+fn external_link(url: &str) -> Html {
   // Feed links are untrusted, so only web schemes become a link.
   let is_web =
     Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
@@ -459,7 +459,7 @@ fn external_link(url: &str) -> Markup {
   }
 }
 
-fn filter_doc(filter_name: &str) -> Markup {
+fn filter_doc(filter_name: &str) -> Html {
   html! {
     a style="margin-left: 0.25rem;display:inline-flex;align-self:center"
       href=(format!("https://github.com/shouya/rss-funnel/wiki/Filter-config#{}", filter_name))

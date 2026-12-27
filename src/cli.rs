@@ -81,7 +81,7 @@ impl RootConfig {
 
   pub fn load_from_file(path: &Path) -> Result<Self> {
     let f = std::fs::File::open(path)?;
-    let root_config: Self = serde_yaml::from_reader(f)?;
+    let root_config: Self = serde_saphyr::from_reader(f)?;
     Ok(root_config)
   }
 }

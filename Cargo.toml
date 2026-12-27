@@ -21,28 +21,28 @@ _test-offline = []
 
 [dependencies]
 # Async runtime, utility and helper crates
-async-trait = "0.1.92"
-thiserror = "2.0.21"
+async-trait = "0.1.95"
+thiserror = "2.0.24"
 futures = "0.3.34"
-itertools = "0.15.0"
-paste = "1.0.15"
-tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "sync", "signal", "time"] }
+itertools = "0.16.0"
+pastey = "0.2.4"
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "sync", "signal", "time"] }
 lazy_static = "1.5.1"
 blake3 = "1.8.9"
 
 # Command line and config parsing
 clap = { version = "4.6.10", features = ["derive", "env"] }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_yaml = "0.9.34"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde-saphyr = "3.2.0"
 duration-str = { version = "0.21.0", default-features = false, features = ["serde"] }
 
 # webserver
 axum = { version = "0.8.9", features = ["json"] }
-axum-extra = { version = "0.12.6", features = ["cookie"] }
-cookie = "0.18.0"
+axum-extra = { version = "0.12.7", features = ["cookie"] }
+cookie = "0.18.4"
 tower = "0.5.3"
 tower-http = { version = "0.7.1", features = ["compression-gzip", "cors"] }
-notify = { version = "9.0.0", default-features = false, features = ["macos_kqueue"] }
+notify = { version = "9.0.1", default-features = false, features = ["macos_kqueue"] }
 
 # Feed formats support
 atom_syndication = { version = "0.12.10", features = ["with-serde"] }
@@ -50,11 +50,11 @@ rss = { version = "2.1.2", features = ["serde"] }
 http = "1.6.0"
 url = { version = "2.5.9", features = ["serde"] }
 mime = "0.3.18"
-chrono = "0.4.45"
+chrono = "0.4.46"
 
 # webui support
 rust-embed = { version = "8.14.0", features = ["include-exclude"] }
-rand = "0.10.4" # for generating session_id
+rand = "0.10.5" # for generating session_id
 
 # HTML manipulation in the feeds
 scraper = "0.29.0"
@@ -69,7 +69,7 @@ base64 = "0.23.1"
 
 # JS runtime crates
 rquickjs = { version = "0.15.0", features = ["loader", "parallel", "macro", "futures", "either"] }
-serde_json = "1.0.154" # for data transfer with the JS runtime
+serde_json = "1.0.157" # for data transfer with the JS runtime
 either = "1.19.0" # used for returning sum types from the JS runtime
 jsonpath_lib = "0.3.0"
 
@@ -86,10 +86,10 @@ regex = "1.13.2"
 glob-match = "0.2.1"
 
 # Logging
-tracing = { version = "0.1.44"}
-tracing-subscriber = "0.3.23"
-maud = { version = "0.27.0", features = ["axum"] }
-ammonia = "4.2.5"
+tracing = { version = "0.1.45"}
+tracing-subscriber = "0.3.24"
+maud = { version = "0.28.0", features = ["axum"] }
+ammonia = "4.2.7"
 serde_with = "3.25.0"
 perfect-derive = "0.1.5"
 anyhow = { version = "1.0.105", features = ["backtrace"] }

@@ -1,5 +1,4 @@
 use std::{
-  borrow::Cow,
   convert::Infallible,
   sync::{Arc, Mutex},
   time::{Duration, Instant},
@@ -15,7 +14,7 @@ use axum_extra::extract::{
   cookie::{Cookie, SameSite},
 };
 use http::{StatusCode, request::Parts};
-use maud::{DOCTYPE, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 
 use super::session::{SESSION_TTL, SessionSigner};
 
@@ -67,8 +66,8 @@ pub async fn handle_login_page() -> impl IntoResponse {
       meta charset="utf-8";
       (super::favicon());
       (super::header_libs_fragment());
-      style { (PreEscaped(inline_styles())) }
-      script { (PreEscaped(inline_scripts())) }
+      style { (inline_styles()) }
+      script { (inline_scripts()) }
     }
 
     body onload="setErrorMessage()" {
@@ -220,10 +219,10 @@ pub async fn handle_login(
   }
 }
 
-fn inline_styles() -> Cow<'static, str> {
-  super::Asset::get_content("login.css")
+fn inline_styles() -> Html {
+  super::Asset::get_html("login.css")
 }
 
-fn inline_scripts() -> Cow<'static, str> {
-  super::Asset::get_content("login.js")
+fn inline_scripts() -> Html {
+  super::Asset::get_html("login.js")
 }

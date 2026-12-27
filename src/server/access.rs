@@ -175,8 +175,8 @@ fn take_query_token(req: Request) -> (Option<String>, Request) {
 mod tests {
   use super::*;
 
-  fn access(yaml: &str) -> Result<Access, serde_yaml::Error> {
-    serde_yaml::from_str(yaml)
+  fn access(yaml: &str) -> Result<Access, serde_saphyr::Error> {
+    serde_saphyr::from_str(yaml)
   }
 
   fn req(uri: &str) -> Request {
@@ -197,7 +197,7 @@ mod tests {
     assert!(access("token: abc\ninternal: true").is_err());
     assert!(access("token: ''").is_err());
 
-    let yaml = serde_yaml::to_string(&Access::Token(Secret::literal("abc")));
+    let yaml = serde_saphyr::to_string(&Access::Token(Secret::literal("abc")));
     assert_eq!(yaml.unwrap(), "token: <redacted>\n");
   }
 

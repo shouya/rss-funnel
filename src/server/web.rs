@@ -15,7 +15,7 @@ use axum::{
 use http::StatusCode;
 pub(super) use login::Auth;
 use login::LoginRateLimiter;
-use maud::{Markup, html};
+use maud::{Html, html};
 pub(super) use session::SessionSigner;
 
 use crate::util::relative_path;
@@ -30,11 +30,17 @@ use super::{DebugOptions, EndpointArgs, feed_service::FeedService};
 struct Asset;
 
 impl Asset {
-  fn get_content(name: &str) -> Cow<'static, str> {
+  // XSS-SAFETY: embedded assets come from this repo, never from user input.
+  fn get_html(name: &str) -> Html {
     let file = <Asset as rust_embed::RustEmbed>::get(name).unwrap();
-    match file.data {
-      Cow::Borrowed(data) => String::from_utf8_lossy(data),
-      Cow::Owned(data) => String::from_utf8_lossy(&data).into_owned().into(),
+    let Cow::Borrowed(data) = file.data else {
+      return Html::from_already_escaped(
+        String::from_utf8_lossy(&file.data).into_owned(),
+      );
+    };
+    match String::from_utf8_lossy(data) {
+      Cow::Borrowed(text) => Html::from_already_escaped_const(text),
+      Cow::Owned(text) => Html::from_already_escaped(text),
     }
   }
 }
@@ -86,7 +92,7 @@ macro_rules! vendor_files {
 
 // Version-named, so a client may cache them for good.
 const VENDOR_FILES: &[(&str, &str, &str)] = vendor_files![
-  "htmx-2.0.1.min.js" => "text/javascript",
+  "htmx-2.0.11.min.js" => "text/javascript",
   "prism-1.30.0-core.min.js" => "text/javascript",
   "prism-1.30.0-markup.min.js" => "text/javascript",
   "prism-1.30.0-yaml.min.js" => "text/javascript",
@@ -109,7 +115,7 @@ async fn handle_vendor(Path(name): Path<String>) -> Response {
   StatusCode::NOT_FOUND.into_response()
 }
 
-fn vendor_script(name: &str) -> Markup {
+fn vendor_script(name: &str) -> Html {
   html! {
     script src=(relative_path(&format!("vendor/{name}"))) {}
   }
@@ -128,7 +134,7 @@ async fn reload_flash_message(
 async fn handle_endpoint_list(
   _: Auth,
   Extension(service): Extension<FeedService>,
-) -> Markup {
+) -> Html {
   let root_config = service.root_config().await;
   list::render_endpoint_list_page(&root_config, None)
 }
@@ -136,7 +142,7 @@ async fn handle_endpoint_list(
 async fn handle_endpoint_list_reload(
   _: Auth,
   Extension(service): Extension<FeedService>,
-) -> Markup {
+) -> Html {
   let reload_message = reload_flash_message(&service).await;
   let root_config = service.root_config().await;
   list::render_endpoint_list_page(&root_config, reload_message)
@@ -147,7 +153,7 @@ async fn handle_endpoint(
   Path(path): Path<String>,
   Extension(service): Extension<FeedService>,
   RawQuery(query): RawQuery,
-) -> Result<Markup, Response> {
+) -> Result<Html, Response> {
   let query = query.unwrap_or_default();
   render_endpoint(&service, path, &query, None).await
 }
@@ -157,7 +163,7 @@ async fn handle_endpoint_reload(
   Path(path): Path<String>,
   Extension(service): Extension<FeedService>,
   body: String,
-) -> Result<Markup, Response> {
+) -> Result<Html, Response> {
   let reload_message = reload_flash_message(&service).await;
   render_endpoint(&service, path, &body, reload_message).await
 }
@@ -167,7 +173,7 @@ async fn render_endpoint(
   path: String,
   query: &str,
   reload_message: Option<(&str, String)>,
-) -> Result<Markup, Response> {
+) -> Result<Html, Response> {
   let args = EndpointArgs::from_query(query).unwrap_or_default();
   let debug = DebugOptions::from_query(query).unwrap_or_default();
   let path = path.trim_start_matches('/').to_owned();
@@ -189,11 +195,11 @@ async fn render_endpoint(
   Ok(page)
 }
 
-fn header_libs_fragment() -> Markup {
-  vendor_script("htmx-2.0.1.min.js")
+fn header_libs_fragment() -> Html {
+  vendor_script("htmx-2.0.11.min.js")
 }
 
-fn favicon() -> Markup {
+fn favicon() -> Html {
   html! {
     link
       rel="icon"
@@ -202,7 +208,7 @@ fn favicon() -> Markup {
   }
 }
 
-fn sprite(icon: &str) -> Markup {
+fn sprite(icon: &str) -> Html {
   let sprite_path = relative_path("sprite.svg");
   html! {
     svg class="icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" {
@@ -211,8 +217,8 @@ fn sprite(icon: &str) -> Markup {
   }
 }
 
-fn common_styles() -> Cow<'static, str> {
-  Asset::get_content("common.css")
+fn common_styles() -> Html {
+  Asset::get_html("common.css")
 }
 
 #[cfg(test)]
@@ -223,7 +229,7 @@ mod test {
 
   #[tokio::test]
   async fn vendor_serves_listed_files_only() {
-    let ok = handle_vendor(Path("htmx-2.0.1.min.js".to_string())).await;
+    let ok = handle_vendor(Path("htmx-2.0.11.min.js".to_string())).await;
     assert_eq!(ok.status(), StatusCode::OK);
     assert_eq!(ok.headers()["content-type"], "text/javascript");
     for name in ["../Cargo.toml", "common.js", "htmx.min.js"] {

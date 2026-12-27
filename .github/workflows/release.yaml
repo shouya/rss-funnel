@@ -34,7 +34,7 @@ jobs:
             rust: stable
             target: x86_64-apple-darwin
             cross: false
-          - os: windows-2019
+          - os: windows-latest
             rust: stable
             target: x86_64-pc-windows-msvc
             cross: false
@@ -45,15 +45,19 @@ jobs:
 
     steps:
       - name: Checkout sources
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install ${{ matrix.rust }} toolchain
-        uses: actions-rs/toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          profile: minimal
           toolchain: ${{ matrix.rust }}
           target: ${{ matrix.target }}
-          override: true
+          # CI denies warnings, so a new toolchain lint must not block a release.
+          build-warnings: warn
+
+      - name: Install cross
+        if: ${{ matrix.cross }}
+        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev 85d66a2a1a042719b823a61806e67fd13187f765
 
       - name: Install musl build tools
         # https://github.com/rust-lang/backtrace-rs/issues/34
@@ -66,20 +70,14 @@ jobs:
         run: sh scripts/fetch-vendor.sh
 
       - name: Run cargo test
-        uses: actions-rs/cargo@v1
-        # binary incompatible with aarch64-macos on host
-        if: ${{ matrix.target != 'aarch64-apple-darwin' }}
-        with:
-          use-cross: ${{ matrix.cross }}
-          command: test
-          args: --release --locked --target ${{ matrix.target }}
+        # x86_64 macOS binaries cannot run on the arm64 macos-latest runner.
+        if: ${{ matrix.target != 'x86_64-apple-darwin' }}
+        shell: bash
+        run: ${{ matrix.cross && 'cross' || 'cargo' }} test --release --locked --target ${{ matrix.target }}
 
       - name: Build release binary
-        uses: actions-rs/cargo@v1
-        with:
-          use-cross: ${{ matrix.cross }}
-          command: build
-          args: --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: ${{ matrix.cross && 'cross' || 'cargo' }} build --release --locked --target ${{ matrix.target }}
 
       - name: Parse release version
         shell: bash
@@ -135,16 +133,13 @@ jobs:
           esac
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: "${{ env.PKG_NAME }}"
           path: "${{ env.PKG_PATH }}"
 
       - name: Publish archives
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           draft: true
-          files: |
-            ${{ env.PKG_PATH }}
-            env:
-              GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          files: ${{ env.PKG_PATH }}

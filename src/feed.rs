@@ -5,7 +5,7 @@ mod norm;
 use std::hash::Hash;
 
 use chrono::DateTime;
-use paste::paste;
+use pastey::paste;
 use serde::Deserialize;
 use serde::Serialize;
 use url::Url;

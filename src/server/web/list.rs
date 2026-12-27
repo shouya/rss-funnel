@@ -1,6 +1,4 @@
-use std::borrow::Cow;
-
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 use url::Url;
 
 use crate::{
@@ -14,7 +12,7 @@ pub fn render_endpoint_list_page(
   root_config: &RootConfig,
   // (style, message)
   reload_message: Option<(&str, String)>,
-) -> Markup {
+) -> Html {
   html! {
     (DOCTYPE)
     head {
@@ -22,8 +20,8 @@ pub fn render_endpoint_list_page(
       meta charset="utf-8";
       (super::favicon());
       (super::header_libs_fragment());
-      style { (PreEscaped(super::common_styles())) }
-      style { (PreEscaped(inline_styles())) }
+      style { (super::common_styles()) }
+      style { (inline_styles()) }
     }
     body {
       header .header-bar {
@@ -56,7 +54,7 @@ pub fn render_endpoint_list_page(
   }
 }
 
-fn endpoint_list_entry_fragment(endpoint: &EndpointConfig) -> Markup {
+fn endpoint_list_entry_fragment(endpoint: &EndpointConfig) -> Html {
   html! {
     li {
       p {
@@ -93,7 +91,7 @@ fn url_host(url: impl TryInto<Url>) -> Option<String> {
   url.host_str().map(std::borrow::ToOwned::to_owned)
 }
 
-fn short_source_repr(source: &SourceConfig) -> Markup {
+fn short_source_repr(source: &SourceConfig) -> Html {
   match source {
     SourceConfig::Dynamic => html! {
       span .tag.dynamic { "dynamic" }
@@ -128,6 +126,6 @@ fn short_source_repr(source: &SourceConfig) -> Markup {
   }
 }
 
-fn inline_styles() -> Cow<'static, str> {
-  super::Asset::get_content("list.css")
+fn inline_styles() -> Html {
+  super::Asset::get_html("list.css")
 }

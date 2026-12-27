@@ -35,7 +35,7 @@
           SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-grjmUeaEPFyd+hnnFr7blsOqM6uR3Y5hUFKaCtkV3Fg=";
+          outputHash = "sha256-jVvU7Mbmz4BoEQyua169yAVZZijf7l8skg1KU/ESObI=";
         } "sh ${./scripts/fetch-vendor.sh} $out";
 
         depsArgs = {

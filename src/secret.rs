@@ -152,11 +152,11 @@ mod test {
   }
 
   fn parse(yaml: &str) -> Secret {
-    serde_yaml::from_str::<Inner>(yaml).unwrap().secret
+    serde_saphyr::from_str::<Inner>(yaml).unwrap().secret
   }
 
   fn parse_flattened(yaml: &str) -> Secret {
-    serde_yaml::from_str::<Flattened>(yaml)
+    serde_saphyr::from_str::<Flattened>(yaml)
       .unwrap()
       .inner
       .secret
@@ -166,7 +166,10 @@ mod test {
   fn literal_is_redacted() {
     let secret = parse("secret: hunter2");
     assert_eq!(secret.expose(), "hunter2");
-    assert_eq!(serde_yaml::to_string(&secret).unwrap().trim(), "<redacted>");
+    assert_eq!(
+      serde_saphyr::to_string(&secret).unwrap().trim(),
+      "<redacted>"
+    );
     assert_eq!(format!("{secret:?}"), "Secret(<redacted>)");
   }
 
@@ -174,7 +177,10 @@ mod test {
   fn env_shows_its_name() {
     let secret = parse("secret: {env: PATH}");
     assert_eq!(secret.expose(), std::env::var("PATH").unwrap());
-    assert_eq!(serde_yaml::to_string(&secret).unwrap().trim(), "env: PATH");
+    assert_eq!(
+      serde_saphyr::to_string(&secret).unwrap().trim(),
+      "env: PATH"
+    );
     assert_eq!(format!("{secret:?}"), "Secret(env PATH)");
   }
 
@@ -187,14 +193,14 @@ mod test {
   #[test]
   fn unset_env_is_an_error() {
     let yaml = "secret: {env: RSS_FUNNEL_TEST_UNSET_VAR}";
-    assert!(serde_yaml::from_str::<Inner>(yaml).is_err());
+    assert!(serde_saphyr::from_str::<Inner>(yaml).is_err());
   }
 
   #[test]
   fn unknown_key_is_an_error() {
-    assert!(serde_yaml::from_str::<Inner>("secret: {file: x}").is_err());
+    assert!(serde_saphyr::from_str::<Inner>("secret: {file: x}").is_err());
     assert!(
-      serde_yaml::from_str::<Inner>("secret: {env: PATH, x: y}").is_err()
+      serde_saphyr::from_str::<Inner>("secret: {env: PATH, x: y}").is_err()
     );
   }
 }

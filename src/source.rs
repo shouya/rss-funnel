@@ -484,7 +484,7 @@ placeholders:
     default: "default2"
 "#;
 
-    let config: Templated = serde_yaml::from_str(YAML_CONFIG).unwrap();
+    let config: Templated = serde_saphyr::from_str(YAML_CONFIG).unwrap();
     let fragments: Vec<_> = config.fragments().collect();
     assert_eq!(fragments.len(), 5);
     assert_eq!(fragments[0], Either::Left("https://example.com/"));

@@ -13,7 +13,7 @@ jobs:
       packages: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # fetch tags and all history for tagging the commit with the
           # most recent tag.
@@ -21,10 +21,10 @@ jobs:
           fetch-depth: 0
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
 
       - name: Install Cross
-        run: cargo install cross --git https://github.com/cross-rs/cross
+        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev 85d66a2a1a042719b823a61806e67fd13187f765
 
       - name: Install Build Dependencies
         run: |
@@ -32,7 +32,7 @@ jobs:
           sudo apt-get -y install podman musl-tools
 
       - name: Log in to Container Registry
-        uses: redhat-actions/podman-login@v1
+        uses: redhat-actions/podman-login@7719287bc958425c28c9137c5c95a2c13dae854b # v2.0.1
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

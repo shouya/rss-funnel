@@ -59,7 +59,7 @@ impl EndpointConfig {
 
   #[cfg(test)]
   pub fn parse_yaml(yaml: &str) -> Result<Self> {
-    Ok(serde_yaml::from_str(yaml)?)
+    Ok(serde_saphyr::from_str(yaml)?)
   }
 
   pub(super) async fn build_with_dispatcher(

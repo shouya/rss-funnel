@@ -98,7 +98,7 @@ impl Default for EgressPolicy {
 
 impl EgressPolicy {
   pub fn to_yaml(&self) -> Result<String> {
-    Ok(serde_yaml::to_string(self)?)
+    Ok(serde_saphyr::to_string(self)?)
   }
 
   pub fn public_only() -> Self {
@@ -579,7 +579,7 @@ mod tests {
   }
 
   fn policy(yaml: &str) -> EgressPolicy {
-    serde_yaml::from_str(yaml).unwrap()
+    serde_saphyr::from_str(yaml).unwrap()
   }
 
   #[test]
