@@ -26,7 +26,7 @@ thiserror = "2.0.21"
 futures = "0.3.34"
 itertools = "0.15.0"
 paste = "1.0.15"
-tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "sync", "signal"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "sync", "signal", "time"] }
 lazy_static = "1.5.1"
 blake3 = "1.8.9"
 

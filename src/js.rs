@@ -3,9 +3,10 @@ mod dom;
 mod fetch;
 
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
@@ -22,9 +23,59 @@ use crate::client::Client;
 use crate::error::{JsError, JsResult};
 
 const JS_MODULE_CACHE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+const DEFAULT_JS_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Runtime {
   context: rquickjs::AsyncContext,
+  watchdog: Watchdog,
+}
+
+/// Runs one call at a time on a runtime and stops it at its deadline.
+struct Watchdog {
+  timeout: Duration,
+  // QuickJS interrupts are runtime-wide, so only one call may own the deadline.
+  turn: tokio::sync::Mutex<()>,
+  deadline: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Watchdog {
+  fn new(timeout: Duration) -> Self {
+    Self {
+      timeout,
+      turn: tokio::sync::Mutex::new(()),
+      deadline: Arc::default(),
+    }
+  }
+
+  fn interrupt_handler(&self) -> rquickjs::runtime::InterruptHandler {
+    let deadline = self.deadline.clone();
+    Box::new(move || {
+      let deadline = *deadline.lock().unwrap();
+      deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    })
+  }
+
+  fn set_deadline(&self, deadline: Option<Instant>) {
+    *self.deadline.lock().unwrap() = deadline;
+  }
+
+  async fn run<T>(
+    &self,
+    call: impl Future<Output = JsResult<T>>,
+  ) -> JsResult<T> {
+    let _turn = self.turn.lock().await;
+    let deadline = Instant::now() + self.timeout;
+    self.set_deadline(Some(deadline));
+    let result = tokio::time::timeout(self.timeout, call).await;
+    self.set_deadline(None);
+
+    let expired = Instant::now() >= deadline;
+    match result {
+      Ok(Err(_)) if expired => Err(JsError::Timeout(self.timeout)),
+      Ok(result) => result,
+      Err(_elapsed) => Err(JsError::Timeout(self.timeout)),
+    }
+  }
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Hash)]
@@ -78,10 +129,15 @@ impl Runtime {
     let loader = (remote_loader, LocalLoader(config.module_dir.clone()));
     runtime.set_loader(resolver, loader).await;
 
+    let watchdog = Watchdog::new(config.timeout);
+    runtime
+      .set_interrupt_handler(Some(watchdog.interrupt_handler()))
+      .await;
+
     let context = AsyncContext::full(&runtime).await?;
     context.with(|ctx| builtin::register_builtin(&ctx)).await?;
 
-    Ok(Self { context })
+    Ok(Self { context, watchdog })
   }
 
   #[allow(unused)]
@@ -104,13 +160,11 @@ impl Runtime {
   {
     let code = code.to_string();
 
-    self
-      .context
-      .with(|ctx: Ctx<'_>| -> JsResult<V> {
-        let res = ctx.eval(code.clone()).map_err(std::convert::Into::into);
-        handle_exception_with_source(&ctx, &code, res)
-      })
-      .await
+    let call = self.context.with(|ctx: Ctx<'_>| -> JsResult<V> {
+      let res = ctx.eval(code.clone()).map_err(std::convert::Into::into);
+      handle_exception_with_source(&ctx, &code, res)
+    });
+    self.watchdog.run(call).await
   }
 
   pub async fn fn_exists(&self, name: &str) -> bool {
@@ -126,6 +180,18 @@ impl Runtime {
 
   /// Automatically detect if the function is async and wait for the result
   pub async fn call_fn<V, Args>(&self, name: &str, args: Args) -> JsResult<V>
+  where
+    V: for<'js> FromJs<'js> + Send + 'static + std::fmt::Debug,
+    Args: for<'js> IntoArgs<'js> + Send,
+  {
+    self.watchdog.run(self.call_fn_unbounded(name, args)).await
+  }
+
+  async fn call_fn_unbounded<V, Args>(
+    &self,
+    name: &str,
+    args: Args,
+  ) -> JsResult<V>
   where
     V: for<'js> FromJs<'js> + Send + 'static + std::fmt::Debug,
     Args: for<'js> IntoArgs<'js> + Send,
@@ -276,12 +342,20 @@ pub struct JsConfig {
   /// Defaults to the XDG cache directory when unset.
   #[serde(default)]
   pub cache_dir: Option<PathBuf>,
+
+  /// Maximum run time of one JS call (Format: "4s", "10m", "1h").
+  ///
+  /// Defaults to 1 minute.
+  #[serde(default)]
+  #[serde(deserialize_with = "duration_str::deserialize_duration")]
+  pub timeout: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedJsConfig {
   module_dir: Option<JsDir>,
   cache_dir: Option<PathBuf>,
+  timeout: Duration,
 }
 
 impl Default for ResolvedJsConfig {
@@ -289,6 +363,7 @@ impl Default for ResolvedJsConfig {
     Self {
       module_dir: None,
       cache_dir: default_cache_dir(),
+      timeout: DEFAULT_JS_TIMEOUT,
     }
   }
 }
@@ -300,6 +375,7 @@ impl JsConfig {
     Ok(ResolvedJsConfig {
       module_dir,
       cache_dir,
+      timeout: self.timeout.unwrap_or(DEFAULT_JS_TIMEOUT),
     })
   }
 }
@@ -1053,5 +1129,54 @@ mod tests {
     assert_eq!(cached, "cached");
 
     let _ = fs::remove_dir_all(&cache_dir);
+  }
+
+  async fn runtime_with_timeout(timeout: Duration) -> Runtime {
+    let js_config = JsConfig {
+      timeout: Some(timeout),
+      ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    Runtime::from_config(&js_config).await.unwrap()
+  }
+
+  #[tokio::test]
+  async fn busy_loop_stops_at_timeout() {
+    let rt = runtime_with_timeout(Duration::from_millis(200)).await;
+    let result = rt.eval::<()>("while (true) {}").await;
+    assert!(matches!(result, Err(JsError::Timeout(_))), "{result:?}");
+  }
+
+  #[tokio::test]
+  async fn try_catch_cannot_swallow_timeout() {
+    let rt = runtime_with_timeout(Duration::from_millis(200)).await;
+    let () = rt
+      .eval(
+        "function run() { try { while (true) {} } catch (e) { return 1; } }",
+      )
+      .await
+      .unwrap();
+    let result = rt.call_fn::<i32, _>("run", ()).await;
+    assert!(matches!(result, Err(JsError::Timeout(_))), "{result:?}");
+  }
+
+  #[tokio::test]
+  async fn pending_await_stops_at_timeout() {
+    let rt = runtime_with_timeout(Duration::from_millis(200)).await;
+    let () = rt
+      .eval("async function run() { await new Promise(() => {}); }")
+      .await
+      .unwrap();
+    let result = rt.call_fn::<(), _>("run", ()).await;
+    assert!(matches!(result, Err(JsError::Timeout(_))), "{result:?}");
+  }
+
+  #[tokio::test]
+  async fn runtime_works_after_timeout() {
+    let rt = runtime_with_timeout(Duration::from_millis(200)).await;
+    let _ = rt.eval::<()>("while (true) {}").await;
+    let value: i32 = rt.eval("1 + 1").await.unwrap();
+    assert_eq!(value, 2);
   }
 }

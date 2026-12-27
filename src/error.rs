@@ -14,6 +14,9 @@ pub enum JsError {
   #[error("JS exception: {0}")]
   Exception(crate::js::Exception),
 
+  #[error("JS execution exceeded the timeout of {0:?}")]
+  Timeout(std::time::Duration),
+
   #[error(transparent)]
   Error(#[from] rquickjs::Error),
 }
