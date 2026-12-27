@@ -22,10 +22,7 @@ pub struct ConvertTo {
 impl FeedFilterConfig for ConvertToConfig {
   type Filter = ConvertTo;
 
-  async fn build(
-    self,
-    _env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, _env: &super::EndpointEnv) -> Result<Self::Filter> {
     Ok(ConvertTo {
       format: self.format,
     })

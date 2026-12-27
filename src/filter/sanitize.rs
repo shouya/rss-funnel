@@ -102,10 +102,7 @@ pub struct Sanitize {
 impl FeedFilterConfig for SanitizeConfig {
   type Filter = Sanitize;
 
-  async fn build(
-    self,
-    _env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, _env: &super::EndpointEnv) -> Result<Self::Filter> {
     let mut ops = Vec::new();
     for conf in self.ops {
       ops.push(conf.into_op()?);

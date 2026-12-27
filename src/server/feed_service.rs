@@ -156,7 +156,8 @@ impl FeedService {
       inner,
     };
 
-    let loaded = Loaded::build(root_config, None, &service.dispatcher()).await?;
+    let loaded =
+      Loaded::build(root_config, None, &service.dispatcher()).await?;
     service.inner.write().await.loaded = Arc::new(loaded);
     Ok(service)
   }

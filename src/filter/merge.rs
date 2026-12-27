@@ -1,7 +1,7 @@
 use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 
-use crate::client::ClientConfig;
+use crate::client::{AutoGrant, ClientConfig};
 use crate::error::Result;
 use crate::feed::{Feed, NormalizedPost};
 use crate::filter_pipeline::{FilterPipeline, FilterPipelineConfig};
@@ -65,10 +65,22 @@ impl From<MergeConfig> for MergeFullConfig {
 impl FeedFilterConfig for MergeConfig {
   type Filter = Merge;
 
-  async fn build(
-    self,
-    env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  fn auto_grants(&self) -> Vec<AutoGrant> {
+    let (sources, filters) = match self {
+      MergeConfig::Simple(simple) => (&simple.source, None),
+      MergeConfig::Full(full) => (&full.source, full.filters.as_ref()),
+    };
+    let mut grants = Vec::new();
+    for source in sources {
+      grants.extend(source.auto_grant());
+    }
+    if let Some(filters) = filters {
+      grants.extend(filters.auto_grants());
+    }
+    grants
+  }
+
+  async fn build(self, env: &super::EndpointEnv) -> Result<Self::Filter> {
     let MergeFullConfig {
       client,
       filters,

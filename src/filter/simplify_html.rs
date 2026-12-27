@@ -18,10 +18,7 @@ pub struct SimplifyHtmlFilter;
 impl FeedFilterConfig for SimplifyHtmlConfig {
   type Filter = SimplifyHtmlFilter;
 
-  async fn build(
-    self,
-    _env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, _env: &super::EndpointEnv) -> Result<Self::Filter> {
     Ok(SimplifyHtmlFilter)
   }
 }

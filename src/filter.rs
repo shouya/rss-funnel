@@ -22,7 +22,7 @@ use serde_with::{StringWithSeparator, formats::CommaSeparator, serde_as};
 use url::Url;
 
 use crate::{
-  client::{Client, ClientConfig},
+  client::{AutoGrant, Client, ClientConfig},
   error::Result,
   feed::Feed,
   filter_cache::CacheGranularity,
@@ -136,6 +136,10 @@ pub trait FeedFilterConfig {
   type Filter: FeedFilter;
 
   async fn build(self, env: &EndpointEnv) -> Result<Self::Filter>;
+
+  fn auto_grants(&self) -> Vec<AutoGrant> {
+    Vec::new()
+  }
 }
 
 #[derive(Clone)]
@@ -223,6 +227,12 @@ macro_rules! define_filters {
             let filter = config.build(env).await?;
             Ok(BoxedFilter::from(filter))
           })*
+        }
+      }
+
+      pub fn auto_grants(&self) -> Vec<AutoGrant> {
+        match self {
+          $(FilterConfig::$variant(config) => config.auto_grants(),)*
         }
       }
 

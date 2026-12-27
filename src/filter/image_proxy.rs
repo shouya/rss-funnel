@@ -109,10 +109,7 @@ struct ExternalProxySettings {
 impl FeedFilterConfig for Config {
   type Filter = ImageProxy;
 
-  async fn build(
-    self,
-    _env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, _env: &super::EndpointEnv) -> Result<Self::Filter> {
     let app_base = crate::util::app_base_from_env().clone();
     self.build_with_base(app_base)
   }

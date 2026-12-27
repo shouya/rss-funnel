@@ -73,10 +73,7 @@ const MODIFY_POSTS_CODE: &str = r"
 impl FeedFilterConfig for JsConfig {
   type Filter = JsFilter;
 
-  async fn build(
-    self,
-    env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, env: &super::EndpointEnv) -> Result<Self::Filter> {
     let runtime = Runtime::from_config(env.js_config()).await?;
     runtime.set_http_client(env.client()).await?;
     let () = runtime.eval(&self.code).await?;
@@ -89,10 +86,7 @@ impl FeedFilterConfig for JsConfig {
 impl FeedFilterConfig for ModifyPostConfig {
   type Filter = JsFilter;
 
-  async fn build(
-    self,
-    env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, env: &super::EndpointEnv) -> Result<Self::Filter> {
     let code = format!(
       "async function modify_post(feed, post) {{
         const retval = await (async function(){{ {} }})();
@@ -109,10 +103,7 @@ impl FeedFilterConfig for ModifyPostConfig {
 impl FeedFilterConfig for ModifyFeedConfig {
   type Filter = JsFilter;
 
-  async fn build(
-    self,
-    env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, env: &super::EndpointEnv) -> Result<Self::Filter> {
     let code = format!(
       "async function modify_feed(feed) {{
          await (async function(){{ {}; }})();

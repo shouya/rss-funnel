@@ -46,10 +46,7 @@ pub struct FullTextFilter {
 impl FeedFilterConfig for FullTextConfig {
   type Filter = FullTextFilter;
 
-  async fn build(
-    self,
-    env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, env: &super::EndpointEnv) -> Result<Self::Filter> {
     if let Some(client) = &self.client {
       client.validate()?;
     }
@@ -163,11 +160,7 @@ impl FullTextFilter {
 
 #[async_trait::async_trait]
 impl FeedFilter for FullTextFilter {
-  async fn run(
-    &self,
-    ctx: &mut FilterContext,
-    mut feed: Feed,
-  ) -> Result<Feed> {
+  async fn run(&self, ctx: &mut FilterContext, mut feed: Feed) -> Result<Feed> {
     let client = match &self.client {
       Some(config) => ctx.custom_client(config)?,
       None => ctx.client(),

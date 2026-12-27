@@ -19,7 +19,9 @@ use crate::{error::Result, secret::Secret};
 pub use self::cache::Response;
 use self::cache::ResponseCache;
 
-pub use self::egress::{EgressDeniedError, EgressPolicy};
+pub use self::egress::{
+  AutoGrant, EgressDeniedError, EgressPolicy, EgressRules,
+};
 
 const RESPONSE_CACHE_SIZE: usize = 200;
 const CUSTOM_CLIENT_CACHE_CAP: usize = 8;
@@ -144,19 +146,17 @@ impl ClientConfig {
   fn build(
     &self,
     cache: Arc<ResponseCache>,
-    policy: Arc<EgressPolicy>,
+    rules: Arc<EgressRules>,
   ) -> Result<Client> {
     let client = self
       .to_builder()?
-      .dns_resolver(
-        policy.dns_resolver(self.proxy.as_ref().map(Secret::expose)),
-      )
-      .redirect(policy.redirect_policy())
+      .dns_resolver(rules.dns_resolver(self.proxy.as_ref().map(Secret::expose)))
+      .redirect(rules.redirect_policy())
       .build()?;
     let inner = Arc::new(ClientInner {
       client,
       cache,
-      policy,
+      rules,
       cache_ttl: self.cache_ttl,
     });
     Ok(Client { inner })
@@ -164,7 +164,7 @@ impl ClientConfig {
 
   pub fn build_standalone(&self, policy: EgressPolicy) -> Result<Client> {
     let cache = ResponseCache::new(1, Duration::ZERO);
-    self.build(Arc::new(cache), Arc::new(policy))
+    self.build(Arc::new(cache), Arc::new(EgressRules::from(&policy)))
   }
 
   pub fn deprecated_assume_content_type(&self) -> Result<Option<Mime>> {
@@ -185,7 +185,7 @@ impl ClientConfig {
 // All clients of one endpoint share one response cache.
 pub struct EndpointClients {
   cache: Arc<ResponseCache>,
-  policy: Arc<EgressPolicy>,
+  rules: Arc<EgressRules>,
   feed_config: ClientConfig,
   feed: OnceLock<Client>,
   master: OnceLock<Client>,
@@ -193,13 +193,13 @@ pub struct EndpointClients {
 }
 
 impl EndpointClients {
-  pub fn new(feed_config: ClientConfig, policy: EgressPolicy) -> Result<Self> {
+  pub fn new(feed_config: ClientConfig, rules: EgressRules) -> Result<Self> {
     feed_config.validate()?;
     let cache = ResponseCache::new(RESPONSE_CACHE_SIZE, Duration::ZERO);
     let custom_cap = NonZeroUsize::new(CUSTOM_CLIENT_CACHE_CAP).unwrap();
     Ok(Self {
       cache: Arc::new(cache),
-      policy: Arc::new(policy),
+      rules: Arc::new(rules),
       feed_config,
       feed: OnceLock::new(),
       master: OnceLock::new(),
@@ -210,7 +210,7 @@ impl EndpointClients {
   pub fn client(&self) -> Client {
     let master = self.master.get_or_init(|| {
       ClientConfig::default()
-        .build(self.cache.clone(), self.policy.clone())
+        .build(self.cache.clone(), self.rules.clone())
         .expect("default client config is valid")
     });
     master.clone()
@@ -220,7 +220,7 @@ impl EndpointClients {
     let feed = self.feed.get_or_init(|| {
       self
         .feed_config
-        .build(self.cache.clone(), self.policy.clone())
+        .build(self.cache.clone(), self.rules.clone())
         .expect("feed client config is validated in EndpointClients::new")
     });
     feed.clone()
@@ -233,7 +233,7 @@ impl EndpointClients {
       return Ok(client.clone());
     }
 
-    let client = config.build(self.cache.clone(), self.policy.clone())?;
+    let client = config.build(self.cache.clone(), self.rules.clone())?;
     clients.put(config.clone(), client.clone());
     Ok(client)
   }
@@ -248,7 +248,7 @@ pub struct Client {
 struct ClientInner {
   client: reqwest::Client,
   cache: Arc<ResponseCache>,
-  policy: Arc<EgressPolicy>,
+  rules: Arc<EgressRules>,
   cache_ttl: Option<Duration>,
 }
 
@@ -293,7 +293,7 @@ impl Client {
     &self,
     req: reqwest::Request,
   ) -> Result<reqwest::Response> {
-    if let Err(denied) = self.inner.policy.check_url(req.url()) {
+    if let Err(denied) = self.inner.rules.check_url(req.url()) {
       warn!("{denied}");
       return Err(denied.into());
     }
@@ -347,7 +347,9 @@ mod tests {
       ..Default::default()
     };
     let policy = EgressPolicy::public_only();
-    let client = EndpointClients::new(config, policy).unwrap().feed_client();
+    let client = EndpointClients::new(config, EgressRules::from(&policy))
+      .unwrap()
+      .feed_client();
     let url = Url::parse("http://example.com").unwrap();
     let expected = response(&url, "foo");
 
@@ -370,7 +372,8 @@ mod tests {
       ..Default::default()
     };
     let policy = EgressPolicy::public_only();
-    let clients = EndpointClients::new(feed_config, policy).unwrap();
+    let clients =
+      EndpointClients::new(feed_config, EgressRules::from(&policy)).unwrap();
     let feed_client = clients.feed_client();
     let master = clients.client();
     let custom = clients
@@ -405,7 +408,7 @@ mod tests {
       ..Default::default()
     };
     let policy = EgressPolicy::public_only();
-    assert!(EndpointClients::new(config, policy).is_err());
+    assert!(EndpointClients::new(config, EgressRules::from(&policy)).is_err());
   }
 
   #[tokio::test]
@@ -431,7 +434,7 @@ mod tests {
       }
     });
 
-    let policy = EgressPolicy::default().allow("127.0.0.1".parse().unwrap());
+    let policy = EgressPolicy::deny_all().allow("127.0.0.1".parse().unwrap());
     let client = ClientConfig::default().build_standalone(policy).unwrap();
 
     let url = Url::parse(&format!("http://{addr}/start")).unwrap();
@@ -482,8 +485,8 @@ mod tests {
   #[tokio::test]
   async fn test_client() {
     let url = Url::parse(YT_SCISHOW_FEED_URL).unwrap();
-    let policy = EgressPolicy::default().allow_url(&url);
-    let client = EndpointClients::new(ClientConfig::default(), policy)
+    let rules = EgressRules::from(&EgressPolicy::default());
+    let client = EndpointClients::new(ClientConfig::default(), rules)
       .unwrap()
       .client();
     let resp = client

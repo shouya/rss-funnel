@@ -84,7 +84,6 @@ impl RootConfig {
     let root_config: Self = serde_yaml::from_reader(f)?;
     Ok(root_config)
   }
-
 }
 
 impl Cli {

@@ -46,10 +46,7 @@ impl KeywordsOrPatterns {
 impl FeedFilterConfig for HighlightConfig {
   type Filter = Highlight;
 
-  async fn build(
-    self,
-    _env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  async fn build(self, _env: &super::EndpointEnv) -> Result<Self::Filter> {
     let patterns = self.keywords.into_patterns()?;
     let bg_color = self.bg_color.unwrap_or_else(|| "#ffff00".into());
     let case_sensitive = self.case_sensitive.unwrap_or(false);

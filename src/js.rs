@@ -783,7 +783,7 @@ mod tests {
       .unwrap();
 
     let denied_client = ClientConfig::default()
-      .build_standalone(EgressPolicy::default())
+      .build_standalone(EgressPolicy::deny_all())
       .unwrap();
     let cached = fresh_loader.try_load(&denied_client, &url).unwrap();
     assert_eq!(cached, "export const value = 42;");
@@ -1035,7 +1035,7 @@ mod tests {
     // A second runtime with a denying client still reads from the configured cache_dir.
     let rt2 = Runtime::from_config(&js_config).await.unwrap();
     let denied_client = ClientConfig::default()
-      .build_standalone(EgressPolicy::default())
+      .build_standalone(EgressPolicy::deny_all())
       .unwrap();
     rt2.set_http_client(denied_client).await.unwrap();
     let () = rt2

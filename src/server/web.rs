@@ -14,9 +14,9 @@ use axum::{
 };
 use http::StatusCode;
 pub(super) use login::Auth;
-pub(super) use session::SessionSigner;
 use login::LoginRateLimiter;
 use maud::{Markup, html};
+pub(super) use session::SessionSigner;
 
 use crate::util::relative_path;
 

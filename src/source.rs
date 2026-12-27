@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-  client::{Client, Response},
+  client::{AutoGrant, Client, Response},
   error::{
     DynamicSourceUnspecified, MissingSourceTemplatePlaceholder, Result,
     SourceTemplateValidation,
@@ -183,6 +183,13 @@ impl From<Location> for Source {
   }
 }
 
+impl SimpleSourceConfig {
+  pub fn auto_grant(&self) -> Option<AutoGrant> {
+    let url = Url::parse(&self.0).ok()?;
+    AutoGrant::from_url(&url)
+  }
+}
+
 impl TryFrom<SimpleSourceConfig> for Source {
   type Error = anyhow::Error;
 
@@ -296,9 +303,9 @@ impl Source {
     }
   }
 
-  pub fn static_egress_url(&self) -> Option<Url> {
+  pub fn auto_grant(&self) -> Option<AutoGrant> {
     match self {
-      Source::Remote(remote) => remote.location.static_egress_url(),
+      Source::Remote(remote) => remote.location.auto_grant(),
       Source::Relative(_) | Source::FromScratch(_) => None,
     }
   }
@@ -338,11 +345,12 @@ impl Location {
     }
   }
 
-  fn static_egress_url(&self) -> Option<Url> {
+  // A dynamic URL comes from the caller, so it grants nothing.
+  fn auto_grant(&self) -> Option<AutoGrant> {
     match self {
       Location::Dynamic => None,
-      Location::Url(url) => Some(url.clone()),
-      Location::Templated(template) => template.base(),
+      Location::Url(url) => AutoGrant::from_url(url),
+      Location::Templated(template) => AutoGrant::from_url(&template.base()?),
     }
   }
 }

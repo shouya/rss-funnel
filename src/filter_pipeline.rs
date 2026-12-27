@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tracing::{debug, info};
 
 use crate::{
+  client::AutoGrant,
   error::{InFilter, InFilterConfig, Result},
   feed::Feed,
   filter::{BoxedFilter, FeedFilter, FilterConfig, FilterContext, FilterSkip},
@@ -26,6 +27,14 @@ impl From<Vec<FilterConfig>> for FilterPipelineConfig {
 }
 
 impl FilterPipelineConfig {
+  pub fn auto_grants(&self) -> Vec<AutoGrant> {
+    let mut grants = Vec::new();
+    for config in &self.filter_configs {
+      grants.extend(config.auto_grants());
+    }
+    grants
+  }
+
   pub fn is_empty(&self) -> bool {
     self.filter_configs.is_empty()
   }

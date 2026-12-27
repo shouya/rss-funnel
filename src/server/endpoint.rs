@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tower::Service;
 use url::Url;
 
-use crate::client::{Client, ClientConfig, EgressPolicy, EndpointClients};
+use crate::client::{
+  AutoGrant, Client, ClientConfig, EgressPolicy, EgressRules, EndpointClients,
+};
 use crate::error::{InEndpoint, InSource, Result, into_http};
 use crate::feed::Feed;
 use crate::filter::{FilterContext, FilterSkip};
@@ -160,7 +162,7 @@ struct EndpointEnvInner {
 impl EndpointEnv {
   pub(super) fn new(
     client_config: Option<&ClientConfig>,
-    egress: EgressPolicy,
+    egress: EgressRules,
     dispatcher: LocalDispatcher,
     js: Arc<ResolvedJsConfig>,
   ) -> Result<Self> {
@@ -317,9 +319,8 @@ impl EndpointService {
   ) -> Result<Self> {
     let cloned_config = config.clone();
     let source = build_source(config.source, config.client.as_ref())?;
-    let egress = build_egress_policy(config.egress.as_ref(), &source);
-    let env =
-      EndpointEnv::new(config.client.as_ref(), egress, dispatcher, js)?;
+    let egress = build_egress_rules(&cloned_config, &source);
+    let env = EndpointEnv::new(config.client.as_ref(), egress, dispatcher, js)?;
     let filter_pipeline =
       FilterPipeline::from_config(config.filters, &env).await?;
 
@@ -398,18 +399,22 @@ impl EndpointService {
   pub async fn update(mut self, config: EndpointServiceConfig) -> Result<Self> {
     let source_changed = self.config.source != config.source
       || self.config.client != config.client;
-    let env_changed = source_changed || self.config.egress != config.egress;
     let filter_changed = self.config.filters != config.filters;
+    let old_grants = auto_grants(&self.config, &self.source);
 
     if source_changed {
       self.source =
         build_source(config.source.clone(), config.client.as_ref())?;
     }
 
+    let grants_changed = old_grants != auto_grants(&config, &self.source);
+    let env_changed =
+      source_changed || grants_changed || self.config.egress != config.egress;
+
     if env_changed {
       let dispatcher = self.env.inner.dispatcher.clone();
       let js = self.env.inner.js.clone();
-      let egress = build_egress_policy(config.egress.as_ref(), &self.source);
+      let egress = build_egress_rules(&config, &self.source);
       self.env =
         EndpointEnv::new(config.client.as_ref(), egress, dispatcher, js)?;
       self.filter_pipeline =
@@ -448,13 +453,48 @@ fn build_on_the_fly_filter(
   enabled.then(Arc::default)
 }
 
-fn build_egress_policy(
-  config: Option<&EgressPolicy>,
+fn auto_grants(
+  config: &EndpointServiceConfig,
   source: &Source,
-) -> EgressPolicy {
-  let policy = config.cloned().unwrap_or_default();
-  match source.static_egress_url() {
-    Some(url) => policy.allow_url(&url),
-    None => policy,
+) -> Vec<AutoGrant> {
+  let mut grants: Vec<AutoGrant> = source.auto_grant().into_iter().collect();
+  grants.extend(config.filters.auto_grants());
+  grants
+}
+
+fn build_egress_rules(
+  config: &EndpointServiceConfig,
+  source: &Source,
+) -> EgressRules {
+  let default_policy = EgressPolicy::default();
+  let policy = config.egress.as_ref().unwrap_or(&default_policy);
+  EgressRules::new(policy, &auto_grants(config, source))
+}
+
+#[cfg(test)]
+mod test {
+  use url::Url;
+
+  use super::{EndpointConfig, build_egress_rules, build_source};
+
+  #[test]
+  fn feed_urls_grant_only_their_exact_origin() {
+    let endpoint = EndpointConfig::parse_yaml(
+      r"
+      path: /local.xml
+      source: http://127.0.0.1:1200/feed.xml
+      filters:
+        - merge: http://127.0.0.1:1300/other.xml
+      ",
+    )
+    .unwrap();
+    let config = endpoint.config;
+    let source = build_source(config.source.clone(), None).unwrap();
+    let rules = build_egress_rules(&config, &source);
+    let check = |raw: &str| rules.check_url(&Url::parse(raw).unwrap());
+
+    assert!(check("http://127.0.0.1:1200/post/1").is_ok());
+    assert!(check("http://127.0.0.1:1300/post/2").is_ok());
+    assert!(check("http://127.0.0.1:9090/").is_err());
   }
 }

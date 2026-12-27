@@ -14,12 +14,9 @@ use crate::error::Result;
 
 const MAX_REDIRECTS: usize = 10;
 
-#[derive(
-  Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 enum NetworkPolicy {
-  #[default]
   Deny,
   Allow,
 }
@@ -28,23 +25,6 @@ enum NetworkPolicy {
 pub enum EgressRule {
   Domain(String),
   Net(IpNet),
-}
-
-impl EgressRule {
-  pub fn from_url(url: &Url) -> Option<Self> {
-    if !matches!(url.scheme(), "http" | "https") {
-      return None;
-    }
-
-    match url.host()? {
-      Host::Domain(domain) => {
-        let host = normalize_domain(domain);
-        (!host.is_empty()).then_some(Self::Domain(host))
-      }
-      Host::Ipv4(ip) => Some(Self::Net(IpNet::from(IpAddr::V4(ip)))),
-      Host::Ipv6(ip) => Some(Self::Net(IpNet::from(IpAddr::V6(ip)))),
-    }
-  }
 }
 
 impl FromStr for EgressRule {
@@ -101,16 +81,19 @@ impl<'de> Deserialize<'de> for EgressRule {
   }
 }
 
-#[derive(
-  Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash,
-)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[serde(default)]
 pub struct EgressPolicy {
-  #[serde(default)]
   local: NetworkPolicy,
-  #[serde(default)]
   public: NetworkPolicy,
-  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  #[serde(skip_serializing_if = "Vec::is_empty")]
   allow_list: Vec<EgressRule>,
+}
+
+impl Default for EgressPolicy {
+  fn default() -> Self {
+    Self::public_only()
+  }
 }
 
 impl EgressPolicy {
@@ -126,16 +109,172 @@ impl EgressPolicy {
     }
   }
 
+  #[cfg(test)]
+  pub fn deny_all() -> Self {
+    Self {
+      local: NetworkPolicy::Deny,
+      public: NetworkPolicy::Deny,
+      allow_list: Vec::new(),
+    }
+  }
+
+  #[cfg(test)]
   pub fn allow(mut self, rule: EgressRule) -> Self {
     self.allow_list.push(rule);
     self
   }
+}
 
-  pub fn allow_url(self, url: &Url) -> Self {
-    match EgressRule::from_url(url) {
-      Some(rule) => self.allow(rule),
-      None => self,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AutoGrant {
+  Host(String),
+  IpOrigin {
+    scheme: String,
+    ip: IpAddr,
+    port: u16,
+  },
+}
+
+impl AutoGrant {
+  pub fn from_url(url: &Url) -> Option<Self> {
+    if !matches!(url.scheme(), "http" | "https") {
+      return None;
     }
+    let ip = match url.host()? {
+      Host::Domain(domain) => {
+        let host = normalize_domain(domain);
+        return (!host.is_empty()).then_some(Self::Host(host));
+      }
+      Host::Ipv4(ip) => IpAddr::V4(ip),
+      Host::Ipv6(ip) => IpAddr::V6(ip),
+    };
+    let scheme = url.scheme().to_owned();
+    let port = url.port_or_known_default()?;
+    Some(Self::IpOrigin { scheme, ip, port })
+  }
+
+  fn rule(&self) -> Rule {
+    match self {
+      Self::Host(host) => Rule {
+        names: NameMatcher::Host(host.clone()),
+        addrs: AddrSet::Public,
+      },
+      Self::IpOrigin { scheme, ip, port } => Rule {
+        names: NameMatcher::IpOrigin {
+          scheme: scheme.clone(),
+          ip: *ip,
+          port: *port,
+        },
+        addrs: AddrSet::Any,
+      },
+    }
+  }
+}
+
+#[derive(Debug, Clone)]
+enum NameMatcher {
+  Any,
+  // Matches the domain and its subdomains.
+  Domain(String),
+  Host(String),
+  IpOrigin {
+    scheme: String,
+    ip: IpAddr,
+    port: u16,
+  },
+}
+
+impl NameMatcher {
+  fn matches_host(&self, host: &str) -> bool {
+    match self {
+      Self::Any => true,
+      Self::Domain(domain) => domain_matches(domain, host),
+      Self::Host(exact) => normalize_domain(host) == *exact,
+      Self::IpOrigin { .. } => false,
+    }
+  }
+
+  fn matches_ip_url(&self, url: &Url, url_ip: IpAddr) -> bool {
+    match self {
+      Self::Any => true,
+      Self::Domain(_) | Self::Host(_) => false,
+      Self::IpOrigin { scheme, ip, port } => {
+        url.scheme() == scheme
+          && *ip == url_ip
+          && url.port_or_known_default() == Some(*port)
+      }
+    }
+  }
+}
+
+#[derive(Debug, Clone)]
+enum AddrSet {
+  Local,
+  Public,
+  Net(IpNet),
+  Any,
+}
+
+impl AddrSet {
+  fn contains(&self, ip: IpAddr) -> bool {
+    match self {
+      Self::Local => is_local_ip(ip),
+      Self::Public => !is_local_ip(ip),
+      Self::Net(net) => net.contains(&ip),
+      Self::Any => true,
+    }
+  }
+}
+
+#[derive(Debug, Clone)]
+struct Rule {
+  names: NameMatcher,
+  addrs: AddrSet,
+}
+
+// A request passes if one rule matches both its name and its IP.
+#[derive(Debug, Clone)]
+pub struct EgressRules {
+  rules: Vec<Rule>,
+}
+
+impl From<&EgressPolicy> for EgressRules {
+  fn from(policy: &EgressPolicy) -> Self {
+    Self::new(policy, &[])
+  }
+}
+
+impl EgressRules {
+  pub fn new(policy: &EgressPolicy, grants: &[AutoGrant]) -> Self {
+    let mut rules = Vec::new();
+    if policy.local == NetworkPolicy::Allow {
+      rules.push(Rule {
+        names: NameMatcher::Any,
+        addrs: AddrSet::Local,
+      });
+    }
+    if policy.public == NetworkPolicy::Allow {
+      rules.push(Rule {
+        names: NameMatcher::Any,
+        addrs: AddrSet::Public,
+      });
+    }
+    for rule in &policy.allow_list {
+      rules.push(match rule {
+        EgressRule::Domain(domain) => Rule {
+          names: NameMatcher::Domain(domain.clone()),
+          addrs: AddrSet::Public,
+        },
+        EgressRule::Net(net) => Rule {
+          names: NameMatcher::Any,
+          addrs: AddrSet::Net(*net),
+        },
+      });
+    }
+    for grant in grants {
+      rules.push(grant.rule());
+    }
+    Self { rules }
   }
 
   pub fn check_url(
@@ -148,32 +287,31 @@ impl EgressPolicy {
       });
     }
 
-    let Some(host) = url.host() else {
-      return Err(EgressDeniedError::HostNotAllowed {
-        target: sanitize_url(url),
-      });
+    let target = || sanitize_url(url);
+    let ip = match url.host() {
+      None => {
+        return Err(EgressDeniedError::HostNotAllowed { target: target() });
+      }
+      Some(Host::Domain(domain)) => {
+        let named = self.rules.iter().any(|r| r.names.matches_host(domain));
+        if !named {
+          return Err(EgressDeniedError::HostNotAllowed { target: target() });
+        }
+        // The resolver checks the addresses of a name.
+        return Ok(());
+      }
+      Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
+      Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
     };
 
-    match host {
-      Host::Ipv4(ip) => {
-        self.check_ip(None, || sanitize_url(url), IpAddr::V4(ip))
-      }
-      Host::Ipv6(ip) => {
-        self.check_ip(None, || sanitize_url(url), IpAddr::V6(ip))
-      }
-      Host::Domain(domain) => {
-        let could_allow = self.public == NetworkPolicy::Allow
-          || self.local == NetworkPolicy::Allow
-          || self.has_nets()
-          || self.allows_domain(domain);
-        if !could_allow {
-          return Err(EgressDeniedError::HostNotAllowed {
-            target: sanitize_url(url),
-          });
-        }
-        Ok(())
-      }
+    let allowed = self
+      .rules
+      .iter()
+      .any(|r| r.names.matches_ip_url(url, ip) && r.addrs.contains(ip));
+    if allowed {
+      return Ok(());
     }
+    Err(denial(target(), ip))
   }
 
   pub(crate) fn check_resolved(
@@ -181,7 +319,14 @@ impl EgressPolicy {
     host: &str,
     ip: IpAddr,
   ) -> std::result::Result<(), EgressDeniedError> {
-    self.check_ip(Some(host), || host.to_owned(), ip)
+    let allowed = self
+      .rules
+      .iter()
+      .any(|r| r.names.matches_host(host) && r.addrs.contains(ip));
+    if allowed {
+      return Ok(());
+    }
+    Err(denial(host.to_owned(), ip))
   }
 
   pub(crate) fn dns_resolver(
@@ -194,71 +339,31 @@ impl EgressPolicy {
       (!host.is_empty()).then_some(host)
     });
     Arc::new(EgressResolver {
-      policy: Arc::clone(self),
+      rules: Arc::clone(self),
       proxy_host,
     })
   }
 
   pub(crate) fn redirect_policy(self: &Arc<Self>) -> reqwest::redirect::Policy {
-    let policy = Arc::clone(self);
+    let rules = Arc::clone(self);
     reqwest::redirect::Policy::custom(move |attempt| {
       if attempt.previous().len() >= MAX_REDIRECTS {
         let url = sanitize_url(attempt.url());
         return attempt.error(EgressDeniedError::RedirectLimit { url });
       }
-      if let Err(denied) = policy.check_url(attempt.url()) {
+      if let Err(denied) = rules.check_url(attempt.url()) {
         return attempt.error(denied);
       }
       attempt.follow()
     })
   }
+}
 
-  fn allows_domain(&self, host: &str) -> bool {
-    self.allow_list.iter().any(|rule| match rule {
-      EgressRule::Domain(domain) => domain_matches(domain, host),
-      EgressRule::Net(_) => false,
-    })
+fn denial(target: String, ip: IpAddr) -> EgressDeniedError {
+  if is_local_ip(ip) {
+    return EgressDeniedError::LocalIp { target, ip };
   }
-
-  fn allows_net(&self, ip: IpAddr) -> bool {
-    self.allow_list.iter().any(|rule| match rule {
-      EgressRule::Net(net) => net.contains(&ip),
-      EgressRule::Domain(_) => false,
-    })
-  }
-
-  fn has_nets(&self) -> bool {
-    self
-      .allow_list
-      .iter()
-      .any(|rule| matches!(rule, EgressRule::Net(_)))
-  }
-
-  fn check_ip(
-    &self,
-    host: Option<&str>,
-    target: impl FnOnce() -> String,
-    ip: IpAddr,
-  ) -> std::result::Result<(), EgressDeniedError> {
-    if self.allows_net(ip) {
-      return Ok(());
-    }
-    if is_local_ip(ip) {
-      if self.local == NetworkPolicy::Allow {
-        return Ok(());
-      }
-      return Err(EgressDeniedError::LocalIp {
-        target: target(),
-        ip,
-      });
-    }
-    let public_ok = self.public == NetworkPolicy::Allow
-      || host.is_some_and(|h| self.allows_domain(h));
-    if public_ok {
-      return Ok(());
-    }
-    Err(EgressDeniedError::HostNotAllowed { target: target() })
-  }
+  EgressDeniedError::HostNotAllowed { target }
 }
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -274,13 +379,13 @@ pub enum EgressDeniedError {
 }
 
 pub(crate) struct EgressResolver {
-  policy: Arc<EgressPolicy>,
+  rules: Arc<EgressRules>,
   proxy_host: Option<String>,
 }
 
 impl Resolve for EgressResolver {
   fn resolve(&self, name: Name) -> Resolving {
-    let policy = Arc::clone(&self.policy);
+    let rules = Arc::clone(&self.rules);
     let host = name.as_str().to_owned();
     let is_proxy = self
       .proxy_host
@@ -300,7 +405,7 @@ impl Resolve for EgressResolver {
       let mut first_denial = None;
 
       for addr in addrs {
-        match policy.check_resolved(&host, addr.ip()) {
+        match rules.check_resolved(&host, addr.ip()) {
           Ok(()) => allowed.push(addr),
           Err(err) if first_denial.is_none() => first_denial = Some(err),
           Err(_) => {}
@@ -465,57 +570,103 @@ mod tests {
     }
   }
 
+  fn url(raw: &str) -> Url {
+    Url::parse(raw).unwrap()
+  }
+
+  fn ip(raw: &str) -> IpAddr {
+    raw.parse().unwrap()
+  }
+
+  fn policy(yaml: &str) -> EgressPolicy {
+    serde_yaml::from_str(yaml).unwrap()
+  }
+
   #[test]
-  fn default_policy_allows_source_and_subdomains_on_public_only() {
-    let source = Url::parse("https://blog.example.com/feed.xml").unwrap();
-    let policy = EgressPolicy::default().allow_url(&source);
+  fn default_policy_allows_public_and_denies_local() {
+    let rules = EgressRules::from(&EgressPolicy::default());
+    assert_eq!(policy("{}"), EgressPolicy::default());
 
+    assert!(rules.check_url(&url("http://93.184.216.34/")).is_ok());
     assert!(
-      policy
-        .check_url(&Url::parse("https://blog.example.com/post/1").unwrap())
-        .is_ok()
-    );
-    assert!(
-      policy
-        .check_url(&Url::parse("https://cdn.blog.example.com/a.png").unwrap())
-        .is_ok()
-    );
-    assert!(
-      policy
-        .check_url(&Url::parse("https://evil.example.com/feed.xml").unwrap())
-        .is_err()
-    );
-    assert!(
-      policy
-        .check_url(&Url::parse("https://notblog.example.com/feed.xml").unwrap())
-        .is_err()
-    );
-
-    assert!(
-      policy
-        .check_resolved(
-          "cdn.blog.example.com",
-          "93.184.216.34".parse().unwrap()
-        )
+      rules
+        .check_resolved("example.com", ip("93.184.216.34"))
         .is_ok()
     );
     assert!(matches!(
-      policy.check_resolved("blog.example.com", "127.0.0.1".parse().unwrap()),
+      rules.check_url(&url("http://127.0.0.1:1200/")),
       Err(EgressDeniedError::LocalIp { .. })
     ));
     assert!(matches!(
-      policy
-        .check_resolved("blog.example.com", "169.254.169.254".parse().unwrap()),
+      rules.check_resolved("example.com", ip("169.254.169.254")),
       Err(EgressDeniedError::LocalIp { .. })
     ));
   }
 
   #[test]
+  fn ip_origin_grant_is_exact() {
+    let source = url("http://127.0.0.1:1200/feed.xml");
+    let grant = AutoGrant::from_url(&source).unwrap();
+    let rules = EgressRules::new(&EgressPolicy::default(), &[grant]);
+
+    assert!(rules.check_url(&url("http://127.0.0.1:1200/other")).is_ok());
+    for denied in [
+      "http://127.0.0.1:9090/",
+      "https://127.0.0.1:1200/",
+      "http://127.0.0.2:1200/",
+    ] {
+      assert!(rules.check_url(&url(denied)).is_err(), "{denied}");
+    }
+    // A name that resolves to the granted IP does not get the grant.
+    assert!(matches!(
+      rules.check_resolved("evil.example", ip("127.0.0.1")),
+      Err(EgressDeniedError::LocalIp { .. })
+    ));
+  }
+
+  #[test]
+  fn host_grant_allows_public_addresses_only() {
+    let source = url("https://blog.example.com/feed.xml");
+    let grant = AutoGrant::from_url(&source).unwrap();
+    let rules = EgressRules::new(&EgressPolicy::deny_all(), &[grant]);
+
+    assert!(rules.check_url(&source).is_ok());
+    let public = ip("93.184.216.34");
+    assert!(rules.check_resolved("blog.example.com", public).is_ok());
+    assert!(matches!(
+      rules.check_resolved("blog.example.com", ip("127.0.0.1")),
+      Err(EgressDeniedError::LocalIp { .. })
+    ));
+    assert!(matches!(
+      rules.check_url(&url("https://cdn.blog.example.com/a.png")),
+      Err(EgressDeniedError::HostNotAllowed { .. })
+    ));
+  }
+
+  #[test]
+  fn private_network_plus_listed_public_domains() {
+    let yaml = "local: allow\npublic: deny\nallow_list:\n  - site.com\n";
+    let rules = EgressRules::from(&policy(yaml));
+    let public = ip("93.184.216.34");
+
+    assert!(rules.check_resolved("www.site.com", public).is_ok());
+    assert!(
+      rules
+        .check_resolved("rsshub.lan", ip("192.168.1.5"))
+        .is_ok()
+    );
+    assert!(rules.check_url(&url("http://192.168.1.5:1200/")).is_ok());
+    assert!(matches!(
+      rules.check_resolved("other.com", public),
+      Err(EgressDeniedError::HostNotAllowed { .. })
+    ));
+  }
+
+  #[test]
   fn explicit_ip_in_allow_list_overrides_local_deny_but_blocks_public() {
-    let policy: EgressPolicy = serde_yaml::from_str(
+    let policy = EgressRules::from(&policy(
       "local: deny\npublic: deny\nallow_list:\n  - 192.168.1.50\n",
-    )
-    .unwrap();
+    ));
 
     assert!(
       policy

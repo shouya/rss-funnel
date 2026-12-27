@@ -8,7 +8,7 @@ use url::Url;
 
 use anyhow::Context;
 
-use crate::client::ClientConfig;
+use crate::client::{AutoGrant, ClientConfig};
 use crate::error::Result;
 use crate::feed::{Feed, FeedFormat, Post};
 use crate::filter::{FeedFilter, FeedFilterConfig, FilterContext};
@@ -94,10 +94,15 @@ pub struct JsonToFeedFilter {
 impl FeedFilterConfig for JsonToFeedConfig {
   type Filter = JsonToFeedFilter;
 
-  async fn build(
-    self,
-    _env: &super::EndpointEnv,
-  ) -> Result<Self::Filter> {
+  fn auto_grants(&self) -> Vec<AutoGrant> {
+    let Some(url) = self.url.as_deref().and_then(|raw| Url::parse(raw).ok())
+    else {
+      return Vec::new();
+    };
+    AutoGrant::from_url(&url).into_iter().collect()
+  }
+
+  async fn build(self, _env: &super::EndpointEnv) -> Result<Self::Filter> {
     let JsonToFeedConfig {
       url,
       items,
