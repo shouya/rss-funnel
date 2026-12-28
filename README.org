@@ -38,7 +38,7 @@ services:
       RSS_FUNNEL_BIND: 0.0.0.0:4080
 #+end_src
 
-The web UI will be available at =http://localhost:4080=.
+Add =auth= to the config to enable the web UI at =http://localhost:4080/login=. See [[https://github.com/shouya/rss-funnel/wiki/Config-syntax#authentication][Authentication]].
 
 Alternatively, you can build it directly from source:
 
@@ -55,6 +55,13 @@ If you prefer not to build from source, you can download the pre-built artifacts
 To use =rss-funnel=, you need to supply a configuration file in YAML format. Here's an example configuration:
 
 #+begin_src yaml
+endpoint_prefix: /feeds
+
+auth:
+  username: admin
+  password:
+    env: RSS_FUNNEL_PASSWORD
+
 endpoints:
   - path: /tokio-blog.xml
     note: Full text of Tokio blog
