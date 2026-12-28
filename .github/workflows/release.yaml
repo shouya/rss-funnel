@@ -143,3 +143,44 @@ jobs:
         with:
           draft: true
           files: ${{ env.PKG_PATH }}
+
+  image:
+    name: Image
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+
+      - name: Install Cross
+        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev 85d66a2a1a042719b823a61806e67fd13187f765
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install podman musl-tools
+
+      - name: Log in to Container Registry
+        uses: redhat-actions/podman-login@7719287bc958425c28c9137c5c95a2c13dae854b # v2.0.1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A pre-release gets its version tag, but "latest" stays on the last release.
+      - name: Build and Push Release Image
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          if [[ "$VERSION" == *-pre.* ]]; then
+            make "push-manifest-$VERSION" VERSION="$VERSION"
+          else
+            make build-and-push-latest VERSION="$VERSION"
+          fi
