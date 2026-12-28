@@ -89,7 +89,7 @@ impl FeedFilterConfig for MergeConfig {
     } = self.into();
     let assume_content_type = client
       .as_ref()
-      .map(ClientConfig::deprecated_assume_content_type)
+      .map(ClientConfig::assumed_content_type)
       .transpose()?
       .flatten();
     if let Some(client) = &client {

@@ -430,7 +430,7 @@ mod test {
   use crate::test_utils::fetch_endpoint;
 
   #[tokio::test]
-  async fn deprecated_client_assume_content_type_overrides_reported_type() {
+  async fn client_assume_content_type_overrides_reported_type() {
     const CONFIG: &str = r#"
 !endpoint
 path: /feed.xml

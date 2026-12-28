@@ -442,7 +442,7 @@ fn build_source(
   client: Option<&ClientConfig>,
 ) -> Result<Source> {
   let assume_content_type = client
-    .map(ClientConfig::deprecated_assume_content_type)
+    .map(ClientConfig::assumed_content_type)
     .transpose()?
     .flatten();
   let source = Source::try_from(config)?;

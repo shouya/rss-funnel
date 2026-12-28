@@ -74,8 +74,8 @@ pub struct ClientConfig {
   #[serde(default)]
   #[serde(deserialize_with = "duration_str::deserialize_duration")]
   pub timeout: Option<Duration>,
-  /// Deprecated: applies only to the feed sources fetched with this
-  /// client, and will be removed in a future version.
+  /// The content type to assume for feed sources fetched with this client
+  /// (Format: "text/html; charset=gbk")
   #[serde(default)]
   pub assume_content_type: Option<String>,
   /// The proxy to use for requests
@@ -167,13 +167,10 @@ impl ClientConfig {
     self.build(Arc::new(cache), Arc::new(EgressRules::from(&policy)))
   }
 
-  pub fn deprecated_assume_content_type(&self) -> Result<Option<Mime>> {
+  pub fn assumed_content_type(&self) -> Result<Option<Mime>> {
     let Some(raw) = &self.assume_content_type else {
       return Ok(None);
     };
-    warn!(
-      "client.assume_content_type is deprecated and will be removed in a future version"
-    );
     Ok(Some(raw.parse()?))
   }
 
