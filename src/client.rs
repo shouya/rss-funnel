@@ -26,7 +26,7 @@ pub use self::egress::{
 const RESPONSE_CACHE_SIZE: usize = 200;
 const CUSTOM_CLIENT_CACHE_CAP: usize = 8;
 
-fn http_client_builder() -> reqwest::ClientBuilder {
+pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
   reqwest::Client::builder().tls_certs_only(bundled_root_certs())
 }
 

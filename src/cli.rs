@@ -6,6 +6,7 @@ use tracing::warn;
 use url::Url;
 
 use crate::{
+  client::http_client_builder,
   error::Result,
   js::JsConfig,
   secret::Secret,
@@ -141,7 +142,8 @@ async fn health_check(health_check_config: HealthCheckConfig) -> Result<()> {
 
   let path = relative_path("health");
   let url = Url::parse(&server)?.join(&path)?;
-  match reqwest::get(url.clone()).await {
+  let client = http_client_builder().build()?;
+  match client.get(url.clone()).send().await {
     Ok(res) if res.status().is_success() => {
       eprintln!("{server} is healthy");
       Ok(())
